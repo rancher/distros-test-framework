@@ -31,6 +31,7 @@ const (
 	day1Marker        = "dtf-day1-marker"
 	provisionSelect   = `[data-testid="clusterBasics__kubernetesVersions"]`
 	importedSelect    = `[data-testid="cruimported-kubernetesversion"]`
+	cniSelect         = `[data-testid="cluster-rke2-cni-select"]`
 	clusterListPath   = "/dashboard/c/_/manager/provisioning.cattle.io.cluster"
 )
 
@@ -41,10 +42,10 @@ type RancherDay1Config struct {
 	PreviousVersion string // released version the imported cluster starts on
 	DataURL         string
 	ResourceName    string
-	CustomNodes     [][]string // roles per custom cluster node, from rancher.ParseLayout
+	ProvisionNodes  [][]string // roles per custom cluster node, from rancher.ParseLayout
 	ImportNodes     [][]string // roles per imported cluster node; servers first
-	CustomCNI       string     // rke2 custom cluster cni; empty keeps the distro default
-	ImportCNI       string     // rke2 standalone server cni; empty keeps the distro default
+	ProvisionCNI    string     // rke2 cni the custom cluster must run, resolved against KDM
+	ImportCNI       string     // rke2 cni the standalone cluster must run, resolved against KDM
 	// ImportServerFlags and ImportWorkerFlags are extra config.yaml settings for the rke2 standalone nodes.
 	ImportServerFlags, ImportWorkerFlags map[string]any
 	ImportOptionalFiles                  []rancher.OptionalFile // fetched on standalone servers before rke2 starts
@@ -167,26 +168,31 @@ func (r *RancherDay1) LoadKDM() {
 	resources.LogLevel("info", "Rancher offers %s versions: %v", r.Product, offered)
 }
 
-// CheckCreateDropdown screenshots the create-cluster version dropdown and checks the version under test is listed.
+// CheckCreateDropdown screenshots the create-cluster version dropdown and checks the version under test is listed;
+// on rke2 it does the same for the Container Network dropdown and the provision CNI.
 func (r *RancherDay1) CheckCreateDropdown() {
 	r.requireAPI()
-	r.checkDropdown(clusterListPath+"/create?type=custom#basic", provisionSelect, "create", r.Version)
+	createPath := clusterListPath + "/create?type=custom#basic"
+	r.checkDropdown(createPath, provisionSelect, "create", r.Version)
+	if r.Product == "rke2" {
+		r.checkDropdown(createPath, cniSelect, "create-cni", r.ProvisionCNI)
+	}
 }
 
-// ProvisionCustom creates a custom cluster on the version under test and registers the CustomNodes layout.
+// ProvisionCustom creates a custom cluster on the version under test and registers the ProvisionNodes layout.
 func (r *RancherDay1) ProvisionCustom() {
 	r.requireAPI()
-	resources.LogLevel("debug", "Custom cluster cni %q (empty is the distro default)", r.CustomCNI)
-	id := createRancherCluster(day1CustomCluster, r.Version, r.CustomCNI)
+	resources.LogLevel("debug", "Provision cluster cni %q", r.ProvisionCNI)
+	id := createRancherCluster(day1CustomCluster, r.Version, r.ProvisionCNI)
 	token := r.registrationToken(id, "node command",
 		func(t *rancher.RegistrationToken) string { return t.InsecureNodeCommand })
 
-	names := make([]string, len(r.CustomNodes))
-	for i, roles := range r.CustomNodes {
+	names := make([]string, len(r.ProvisionNodes))
+	for i, roles := range r.ProvisionNodes {
 		names[i] = fmt.Sprintf("day1-custom-%d-%s", i+1, strings.Join(roles, "-"))
 	}
 	ips, privateIPs := r.createNodes(names...)
-	for i, roles := range r.CustomNodes {
+	for i, roles := range r.ProvisionNodes {
 		resources.LogLevel("info", "Custom %s node %s (%s): public IP %s, private IP %s",
 			day1CustomCluster, names[i], strings.Join(roles, "+"), ips[i], privateIPs[i])
 		register := token.InsecureNodeCommand + " --" + strings.Join(roles, " --")
@@ -199,9 +205,10 @@ func (r *RancherDay1) ProvisionCustom() {
 		}
 	}
 
-	r.waitClusterVersion(day1CustomCluster, id, r.customKubectlIP, r.Version, len(r.CustomNodes), "40m")
+	r.waitClusterVersion(day1CustomCluster, id, r.customKubectlIP, r.Version, len(r.ProvisionNodes), "40m")
 	r.customID, r.customReady = id, true
 	r.logNodeConfigs("day1-custom-")
+	r.checkCNI(day1CustomCluster, r.customKubectlIP, r.ProvisionCNI)
 	r.openAndShoot(clusterListPath, day1CustomCluster, "custom-provisioned-"+r.Version)
 }
 
@@ -256,7 +263,7 @@ func (r *RancherDay1) RestoreCustom() {
 		return err
 	}, "10m", "15s").Should(Succeed(), "marker configmap missing after restoring %s", r.snapshot)
 	logCommand("Marker after restoring "+r.snapshot, getCmd, out, nil)
-	r.waitClusterVersion(day1CustomCluster, r.customID, r.customKubectlIP, r.Version, len(r.CustomNodes), "20m")
+	r.waitClusterVersion(day1CustomCluster, r.customID, r.customKubectlIP, r.Version, len(r.ProvisionNodes), "20m")
 	r.openAndShoot(clusterListPath, day1CustomCluster, "custom-restored")
 }
 
@@ -314,6 +321,7 @@ func (r *RancherDay1) ImportStandalone() {
 
 	r.waitClusterVersion(day1ImportCluster, id, r.importKubectlIP, r.PreviousVersion, len(r.ImportNodes), "20m")
 	r.importID = id
+	r.checkCNI(day1ImportCluster, r.importKubectlIP, r.ImportCNI)
 	r.openAndShoot(clusterListPath, day1ImportCluster, "imported-"+r.PreviousVersion)
 }
 
@@ -361,7 +369,7 @@ func (r *RancherDay1) prepareStandaloneNode(ip, kind string, owned map[string]an
 	flags := r.ImportWorkerFlags
 	if kind == "server" {
 		flags = r.ImportServerFlags
-		if r.ImportCNI != "" {
+		if r.ImportCNI != "" && rancher.FlagsCNI(flags) == "" {
 			owned["cni"] = r.ImportCNI
 		}
 		for _, f := range r.ImportOptionalFiles {
@@ -485,6 +493,7 @@ func (r *RancherDay1) UpgradeImported() {
 	Expect(err).NotTo(HaveOccurred(), "request upgrade of %s to %s", day1ImportCluster, r.Version)
 
 	r.waitClusterVersion(day1ImportCluster, r.importID, r.importKubectlIP, r.Version, len(r.ImportNodes), "40m")
+	r.checkCNI(day1ImportCluster, r.importKubectlIP, r.ImportCNI)
 	r.openAndShoot(clusterListPath, day1ImportCluster, "imported-upgraded-"+r.Version)
 }
 
@@ -889,6 +898,26 @@ func (r *RancherDay1) systemAgentErrors() string {
 	sort.Strings(lines)
 
 	return strings.Join(lines, "\n")
+}
+
+// checkCNI checks an rke2 cluster deploys exactly the CNI it was created with, through rke2's HelmCharts.
+func (r *RancherDay1) checkCNI(name, kubectlIP, cni string) {
+	if r.Product != "rke2" {
+		return
+	}
+	cmd := downstreamKubectl(r.Product) + " get helmcharts.helm.cattle.io -n kube-system" +
+		" -o jsonpath='{.items[*].metadata.name}'"
+	var charts string
+	Eventually(func() error {
+		out, err := onNode(kubectlIP, cmd, time.Minute)
+		if err != nil {
+			return err
+		}
+		charts = strings.TrimSpace(out)
+
+		return rancher.CheckCNICharts(cni, strings.Fields(charts))
+	}, "5m", "15s").Should(Succeed(), "%s does not run cni %s", name, cni)
+	resources.LogLevel("info", "%s runs cni %s (kube-system HelmCharts: %s)", name, cni, charts)
 }
 
 // nodeVersions turns "name=version name=version" into the space-separated versions.

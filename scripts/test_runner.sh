@@ -104,7 +104,7 @@ if [ -n "${TEST_DIR}" ]; then
             [ -n "${KDM_SOURCE}" ] && OPTS+=(-kdmSource "${KDM_SOURCE}")
             [ -n "${K8S_VERSION}" ] && OPTS+=(-k8sVersion "${K8S_VERSION}")
             [ -n "${K8S_PREVIOUS_VERSION}" ] && OPTS+=(-k8sPreviousVersion "${K8S_PREVIOUS_VERSION}")
-            [ -n "${CUSTOM_NODES}" ] && OPTS+=(-customNodes "${CUSTOM_NODES}")
+            [ -n "${PROVISION_NODES}" ] && OPTS+=(-provisionNodes "${PROVISION_NODES}")
             [ -n "${IMPORT_NODES}" ] && OPTS+=(-importNodes "${IMPORT_NODES}")
             [ -n "${RANCHER_FORCE_PASSWORD_CHANGE}" ] && OPTS+=(-rancherForcePasswordChange="${RANCHER_FORCE_PASSWORD_CHANGE}")
             [ -n "${DESTROY}" ] && OPTS+=(-destroy "${DESTROY}")

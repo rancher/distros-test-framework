@@ -152,8 +152,8 @@ chartsArgs rancherImage=<image or url>,extraEnv[0].name=CATTLE_AGENT_IMAGE,extra
 
 1. creates the host cluster on `INSTALL_VERSION`, with `SERVER_FLAGS`/`WORKER_FLAGS`, and deploys cert-manager and Rancher on it, like `deployrancher`;
 2. points Rancher's `rke-metadata-config` at the data.json under test and waits for `INSTALL_VERSION` in `/v1-<product>-release/releases`;
-3. screenshots the create-cluster **Kubernetes Version** dropdown, which must list `INSTALL_VERSION`;
-4. provisions a custom cluster on `INSTALL_VERSION` with the `customNodes` layout;
+3. screenshots the create-cluster **Kubernetes Version** dropdown, which must list `INSTALL_VERSION`; on rke2 it also screenshots the **Container Network** dropdown, which must list the provision CNI;
+4. provisions a custom cluster on `INSTALL_VERSION` with the `provisionNodes` layout;
 5. takes an etcd snapshot of it, deletes a marker ConfigMap, restores the snapshot and checks the marker is back;
 6. installs `K8S_PREVIOUS_VERSION` (a released, older version) as a standalone cluster with the `importNodes` layout and imports it;
 7. screenshots the imported cluster's edit dropdown, which must list `INSTALL_VERSION`, then upgrades it to `INSTALL_VERSION` through Rancher's imported-cluster version management.
@@ -164,10 +164,10 @@ Node layouts are comma-separated `roles:count` groups. Roles are `etcd`, `contro
 
 | Flag (env) | Default | Example |
 |---|---|---|
-| `-customNodes` (`CUSTOM_NODES`) | `etcd:3,controlplane:2,worker:1` | `etcd+cp+worker:3` (3 all-role nodes) |
+| `-provisionNodes` (`PROVISION_NODES`) | `etcd:3,controlplane:2,worker:1` | `etcd+cp+worker:3` (3 all-role nodes) |
 | `-importNodes` (`IMPORT_NODES`) | `etcd+controlplane:3,worker:1` | `etcd+cp:1` (single server) |
 
-- `customNodes` must include at least one etcd, one controlplane and one worker node.
+- `provisionNodes` must include at least one etcd, one controlplane and one worker node.
 - `importNodes` must start with `etcd+controlplane` servers and may add `worker` agents. The first server starts with `cluster-init`; the other servers and agents join it over its private IP.
 - The join token is written to `/etc/rancher/<product>/config.yaml` over SSH stdin, so it never appears on a command line.
 
@@ -175,8 +175,8 @@ The downstream clusters' CNI and the standalone cluster's hardening are separate
 
 | Flag (env) | Default | Applies to |
 |---|---|---|
-| `-customCni` (`CUSTOM_CNI`) | empty: the rke2 default (canal) | custom cluster, as `rkeConfig.machineGlobalConfig.cni` |
-| `-importCni` (`IMPORT_CNI`) | empty: the rke2 default (canal) | standalone servers' `config.yaml` `cni:` |
+| `-provisionCni` (`PROVISION_CNI`) | empty: KDM's default for `INSTALL_VERSION` (calico), which the dashboard preselects | provisioned custom cluster, always set as `rkeConfig.machineGlobalConfig.cni` |
+| `-importCni` (`IMPORT_CNI`) | empty: the `cni` in `-importServerFlags`, else rke2's default (canal) | standalone servers' `config.yaml` `cni:` |
 | `-importServerFlags` (`IMPORT_SERVER_FLAGS`) | empty | extra `config.yaml` lines for standalone servers, `\n`-separated like createcluster `server_flags` |
 | `-importWorkerFlags` (`IMPORT_WORKER_FLAGS`) | empty | extra `config.yaml` lines for standalone agents |
 | `-importOptionalFiles` (`IMPORT_OPTIONAL_FILES`) | empty | space-separated `dest,url[,sha256]` files fetched on standalone servers before rke2 starts (`https` only) |
@@ -188,6 +188,8 @@ To import a hardened standalone cluster into Rancher on a hardened rke2 host, pa
 -importOptionalFiles "/etc/rancher/rke2/custom-psa.yaml,https://gist.githubusercontent.com/rancher-max/e1c728805b1e5aae8b547b075261bb56/raw/f4fb18e53d458d093a6b3dfe113649fc7e0dea5d/pod_security_config.yaml"
 ```
 On a node whose flags set `profile: cis`, the suite first creates the `etcd` user and writes the CIS sysctls to `/etc/sysctl.d/60-rke2-cis.conf`, like the qa-infra playbook. The flags may not set `server`, `token`, or `cluster-init`, which the suite writes itself. They may not set `cni` when `-importCni` is given. These conflicts are rejected before any infrastructure is created.
+
+Both CNIs must be among the KDM `serverArgs.cni` options for their version (`INSTALL_VERSION` or `K8S_PREVIOUS_VERSION`); this is also checked before any infrastructure is created. Once a cluster is ready, the suite checks that its `kube-system` HelmCharts deploy exactly that CNI (`rke2-<name>` per name, e.g. `rke2-multus` and `rke2-canal`). It checks the custom cluster after provisioning, and the imported cluster after the import and again after the Rancher upgrade.
 
 Once each downstream cluster is up, the suite logs the `/etc/rancher/<product>/config.yaml` and `config.yaml.d/*.yaml` of every node it created, at debug level (`LOG_LEVEL=debug`). Values of keys containing `token`, `secret`, `password`, `access-key`, or `datastore-endpoint` are shown as `<redacted>`.
 
@@ -233,8 +235,8 @@ Every suite flag can also be set in `config/.env`; a flag given on the command l
 | `KDM_SOURCE` | `-kdmSource` | data.json URL or KDM PR |
 | `K8S_VERSION` | `-k8sVersion` | optional; defaults to, and must equal, `INSTALL_VERSION` |
 | `K8S_PREVIOUS_VERSION` | `-k8sPreviousVersion` | released version the imported cluster starts on |
-| `CUSTOM_NODES`, `IMPORT_NODES` | `-customNodes`, `-importNodes` | node layouts |
-| `CUSTOM_CNI`, `IMPORT_CNI` | `-customCni`, `-importCni` | rke2 downstream CNI; empty is the rke2 default |
+| `PROVISION_NODES`, `IMPORT_NODES` | `-provisionNodes`, `-importNodes` | node layouts |
+| `PROVISION_CNI`, `IMPORT_CNI` | `-provisionCni`, `-importCni` | rke2 downstream CNI; see defaults above |
 | `IMPORT_SERVER_FLAGS`, `IMPORT_WORKER_FLAGS`, `IMPORT_OPTIONAL_FILES` | `-importServerFlags` … | rke2 standalone `config.yaml` lines and files, e.g. CIS hardening |
 | `DESTROY` | `-destroy` | keep or tear down all infrastructure |
 | `RANCHER_FORCE_PASSWORD_CHANGE` | `-rancherForcePasswordChange` | default `true`; see below |

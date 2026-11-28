@@ -28,6 +28,13 @@ type Release struct {
 	Version                 string `json:"version"`
 	MinChannelServerVersion string `json:"minChannelServerVersion"`
 	MaxChannelServerVersion string `json:"maxChannelServerVersion"`
+	ServerArgs              struct {
+		// CNI is rke2's cni arg: the dashboard preselects Default and offers Options.
+		CNI struct {
+			Default string   `json:"default"`
+			Options []string `json:"options"`
+		} `json:"cni"`
+	} `json:"serverArgs"`
 }
 
 type metadata struct {

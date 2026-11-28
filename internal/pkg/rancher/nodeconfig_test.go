@@ -85,3 +85,61 @@ func TestRedactConfig(t *testing.T) {
 		t.Error("RedactConfig returned unparseable content")
 	}
 }
+
+func TestResolveCNI(t *testing.T) {
+	var rel Release
+	rel.Version = "v1.35.10+rke2r1"
+	rel.ServerArgs.CNI.Default = "calico"
+	rel.ServerArgs.CNI.Options = []string{"canal", "cilium", "calico", "multus,canal"}
+
+	for _, tc := range []struct{ cni, def, want string }{
+		{"", rel.ServerArgs.CNI.Default, "calico"}, // what the dashboard preselects
+		{"cilium", "calico", "cilium"},
+		{"", "canal", "canal"},
+		{"multus,canal", "", "multus,canal"},
+	} {
+		if got, err := ResolveCNI(rel, tc.cni, tc.def); err != nil || got != tc.want {
+			t.Errorf("ResolveCNI(%q, %q) = %q, %v; want %q", tc.cni, tc.def, got, err, tc.want)
+		}
+	}
+	if _, err := ResolveCNI(rel, "flannel", ""); err == nil {
+		t.Error("ResolveCNI accepted a cni KDM does not offer")
+	}
+	if _, err := ResolveCNI(Release{}, "", ""); err == nil {
+		t.Error("ResolveCNI accepted no cni and no default")
+	}
+}
+
+func TestFlagsCNI(t *testing.T) {
+	for raw, want := range map[string]string{
+		`cni: cilium`: "cilium", "cni:\n- multus\n- canal": "multus,canal", `profile: cis`: "",
+	} {
+		flags, err := ParseFlags(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := FlagsCNI(flags); got != want {
+			t.Errorf("FlagsCNI(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
+func TestCheckCNICharts(t *testing.T) {
+	base := []string{"rke2-coredns", "rke2-metrics-server"}
+	ok := map[string][]string{
+		"canal":        append([]string{"rke2-canal"}, base...),
+		"calico":       append([]string{"rke2-calico", "rke2-calico-crd"}, base...),
+		"multus,canal": append([]string{"rke2-multus", "rke2-canal"}, base...),
+	}
+	for cni, charts := range ok {
+		if err := CheckCNICharts(cni, charts); err != nil {
+			t.Errorf("CheckCNICharts(%q): %v", cni, err)
+		}
+	}
+	if CheckCNICharts("cilium", ok["canal"]) == nil {
+		t.Error("cilium accepted on a canal cluster")
+	}
+	if CheckCNICharts("canal", ok["multus,canal"]) == nil {
+		t.Error("canal accepted with an extra multus chart")
+	}
+}

@@ -37,6 +37,65 @@ func ValidateCNI(product, cni string) error {
 	return nil
 }
 
+// cniCharts are the HelmCharts rke2 deploys per CNI name, e.g. "multus,canal" -> rke2-multus, rke2-canal.
+var cniCharts = []string{"canal", "calico", "cilium", "flannel", "multus"}
+
+// ResolveCNI returns cni, or def when cni is empty, after checking the KDM release offers it.
+func ResolveCNI(rel Release, cni, def string) (string, error) {
+	if cni == "" {
+		cni = def
+	}
+	if cni == "" {
+		return "", fmt.Errorf("%s has no default cni in KDM; set one", rel.Version)
+	}
+	for _, o := range rel.ServerArgs.CNI.Options {
+		if o == cni {
+			return cni, nil
+		}
+	}
+
+	return "", fmt.Errorf("cni %q is not offered for %s; KDM options: %v", cni, rel.Version, rel.ServerArgs.CNI.Options)
+}
+
+// FlagsCNI returns the cni set by a flags map, joining a YAML list with commas.
+func FlagsCNI(flags map[string]any) string {
+	switch v := flags["cni"].(type) {
+	case string:
+		return v
+	case []any:
+		parts := make([]string, len(v))
+		for i, p := range v {
+			parts[i] = fmt.Sprint(p)
+		}
+
+		return strings.Join(parts, ",")
+	default:
+		return ""
+	}
+}
+
+// CheckCNICharts checks the cluster's kube-system HelmCharts deploy exactly the CNIs in cni.
+func CheckCNICharts(cni string, charts []string) error {
+	have := map[string]bool{}
+	for _, c := range charts {
+		have[c] = true
+	}
+	want := map[string]bool{}
+	for _, name := range strings.Split(cni, ",") {
+		want["rke2-"+name] = true
+		if !have["rke2-"+name] {
+			return fmt.Errorf("cni %q: HelmChart rke2-%s missing; charts: %v", cni, name, charts)
+		}
+	}
+	for _, name := range cniCharts {
+		if have["rke2-"+name] && !want["rke2-"+name] {
+			return fmt.Errorf("cni %q: unexpected HelmChart rke2-%s; charts: %v", cni, name, charts)
+		}
+	}
+
+	return nil
+}
+
 // ParseFlags decodes a server/worker flags blob (config.yaml lines, literal \n allowed) into a map.
 func ParseFlags(flags string) (map[string]any, error) {
 	cfg := map[string]any{}

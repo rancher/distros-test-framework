@@ -32,10 +32,10 @@ var (
 	kdmSource       string
 	version         string
 	previousVersion string
-	customNodes     string
+	provisionNodes  string
 	importNodes     string
 	forceReset      bool
-	customCNI       string
+	provisionCNI    string
 	importCNI       string
 	importServer    string
 	importWorker    string
@@ -53,10 +53,10 @@ var envFlags = map[string]string{
 	"kdmSource":                  "KDM_SOURCE",
 	"k8sVersion":                 "K8S_VERSION",
 	"k8sPreviousVersion":         "K8S_PREVIOUS_VERSION",
-	"customNodes":                "CUSTOM_NODES",
+	"provisionNodes":             "PROVISION_NODES",
 	"importNodes":                "IMPORT_NODES",
 	"rancherForcePasswordChange": "RANCHER_FORCE_PASSWORD_CHANGE",
-	"customCni":                  "CUSTOM_CNI",
+	"provisionCni":               "PROVISION_CNI",
 	"importCni":                  "IMPORT_CNI",
 	"importServerFlags":          "IMPORT_SERVER_FLAGS",
 	"importWorkerFlags":          "IMPORT_WORKER_FLAGS",
@@ -75,13 +75,13 @@ func TestMain(m *testing.M) {
 	flag.StringVar(&version, "k8sVersion", "",
 		"optional; must equal INSTALL_VERSION, the RC the host cluster, custom cluster and imported upgrade run")
 	flag.StringVar(&previousVersion, "k8sPreviousVersion", "", "released version the imported cluster starts on")
-	flag.StringVar(&customNodes, "customNodes", rancher.DefaultCustomLayout,
+	flag.StringVar(&provisionNodes, "provisionNodes", rancher.DefaultCustomLayout,
 		"custom cluster nodes as roles:count groups, roles joined by + (etcd, controlplane|cp, worker)")
 	flag.StringVar(&importNodes, "importNodes", rancher.DefaultImportLayout,
 		"imported cluster nodes: etcd+controlplane:N servers, then worker:N agents")
 	flag.BoolVar(&forceReset, "rancherForcePasswordChange", true,
 		"with destroy=false, make Rancher ask for a new admin password at the next UI login")
-	flag.StringVar(&customCNI, "customCni", "", "rke2 only: custom cluster cni, e.g. cilium; empty is the rke2 default")
+	flag.StringVar(&provisionCNI, "provisionCni", "", "rke2 only: custom cluster cni, e.g. cilium; empty is the rke2 default")
 	flag.StringVar(&importCNI, "importCni", "", "rke2 only: standalone cluster cni; empty is the rke2 default")
 	flag.StringVar(&importServer, "importServerFlags", "",
 		`rke2 only: standalone server config.yaml lines, e.g. "profile: cis\npod-security-admission-config-file: /x"`)
@@ -114,9 +114,9 @@ func TestMain(m *testing.M) {
 		Product: cfg.Product, Version: version,
 		PreviousVersion: previousVersion, ResourceName: cfg.ResourceName, ForcePasswordChange: forceReset,
 	}
-	day1Cfg.CustomNodes, day1Cfg.ImportNodes = parseLayouts()
+	day1Cfg.ProvisionNodes, day1Cfg.ImportNodes = parseLayouts()
 	validateNodeOptions(&day1Cfg)
-	day1Cfg.DataURL = validateDay1(cfg.Product)
+	validateDay1(&day1Cfg)
 	entrypoint.ValidateRancherDeploy(cfg, flags)
 	cluster, infraConfig = entrypoint.SetupClusterInfra(cfg)
 	day1 = testcase.NewRancherDay1(cluster, &day1Cfg)
@@ -137,12 +137,12 @@ func TestRancherDay1Suite(t *testing.T) {
 }
 
 func parseLayouts() (custom, imported [][]string) {
-	custom, err := rancher.ParseLayout(customNodes)
+	custom, err := rancher.ParseLayout(provisionNodes)
 	if err == nil {
 		err = rancher.ValidateCustomLayout(custom)
 	}
 	if err != nil {
-		resources.LogLevel("error", "customNodes: %v\n", err)
+		resources.LogLevel("error", "provisionNodes: %v\n", err)
 		os.Exit(1)
 	}
 
@@ -154,7 +154,7 @@ func parseLayouts() (custom, imported [][]string) {
 		resources.LogLevel("error", "importNodes: %v\n", err)
 		os.Exit(1)
 	}
-	resources.LogLevel("info", "Custom cluster nodes %q, imported cluster nodes %q", customNodes, importNodes)
+	resources.LogLevel("info", "Provision cluster nodes %q, imported cluster nodes %q", provisionNodes, importNodes)
 
 	return custom, imported
 }
@@ -168,12 +168,12 @@ func validateNodeOptions(cfg *testcase.RancherDay1Config) {
 	if cfg.Product != "rke2" && importServer+importWorker+importFiles != "" {
 		fail("importServerFlags, importWorkerFlags and importOptionalFiles are rke2-only")
 	}
-	for name, cni := range map[string]string{"customCni": customCNI, "importCni": importCNI} {
+	for name, cni := range map[string]string{"provisionCni": provisionCNI, "importCni": importCNI} {
 		if verr := rancher.ValidateCNI(cfg.Product, cni); verr != nil {
 			fail("%s: %v", name, verr)
 		}
 	}
-	cfg.CustomCNI, cfg.ImportCNI = customCNI, importCNI
+	cfg.ProvisionCNI, cfg.ImportCNI = provisionCNI, importCNI
 
 	var perr error
 	if cfg.ImportServerFlags, perr = rancher.ParseFlags(importServer); perr != nil {
@@ -196,13 +196,11 @@ func validateNodeOptions(cfg *testcase.RancherDay1Config) {
 	if cfg.ImportOptionalFiles, perr = rancher.ParseOptionalFiles(importFiles); perr != nil {
 		fail("importOptionalFiles: %v", perr)
 	}
-	// Flag values are logged per node, redacted, once their config.yaml is written.
-	resources.LogLevel("debug", "Custom cluster cni %q; standalone cni %q, %d server flags, %d agent flags, "+
-		"%d optional files", customCNI, importCNI, len(cfg.ImportServerFlags), len(cfg.ImportWorkerFlags),
-		len(cfg.ImportOptionalFiles))
 }
 
-func validateDay1(product string) string {
+// validateDay1 checks the versions against data.json, sets cfg.DataURL and resolves the rke2 CNIs.
+func validateDay1(cfg *testcase.RancherDay1Config) {
+	product := cfg.Product
 	if kdmSource == "" || version == "" || previousVersion == "" {
 		resources.LogLevel("error", "kdmSource, INSTALL_VERSION and k8sPreviousVersion are required\n")
 		os.Exit(1)
@@ -229,17 +227,41 @@ func validateDay1(product string) string {
 		resources.LogLevel("error", "%v\n", ferr)
 		os.Exit(1)
 	}
+	rels := map[string]rancher.Release{}
 	for _, v := range []string{version, previousVersion} {
 		rel, ok := rancher.FindRelease(releases, v)
 		if !ok {
 			resources.LogLevel("error", "%s is not in %s\n", v, dataURL)
 			os.Exit(1)
 		}
+		rels[v] = rel
 		resources.LogLevel("info", "KDM %s: rancher %s..%s", v, rel.MinChannelServerVersion, rel.MaxChannelServerVersion)
 	}
 	resources.LogLevel("info", "Using KDM data %s", dataURL)
+	cfg.DataURL = dataURL
+	if product == "rke2" {
+		resolveCNIs(cfg, rels[version], rels[previousVersion])
+	}
+}
 
-	return dataURL
+// resolveCNIs picks the CNI each rke2 cluster must run. An empty provisionCni takes KDM's default,
+// which the dashboard preselects; the standalone cluster defaults to rke2's own default, canal.
+func resolveCNIs(cfg *testcase.RancherDay1Config, current, previous rancher.Release) {
+	var err error
+	if cfg.ProvisionCNI, err = rancher.ResolveCNI(current, provisionCNI, current.ServerArgs.CNI.Default); err != nil {
+		resources.LogLevel("error", "provisionCni: %v\n", err)
+		os.Exit(1)
+	}
+	importChoice := importCNI
+	if importChoice == "" {
+		importChoice = rancher.FlagsCNI(cfg.ImportServerFlags)
+	}
+	if cfg.ImportCNI, err = rancher.ResolveCNI(previous, importChoice, "canal"); err != nil {
+		resources.LogLevel("error", "importCni: %v\n", err)
+		os.Exit(1)
+	}
+	resources.LogLevel("debug", "Provision cluster cni %q (KDM default %q); standalone cluster cni %q",
+		cfg.ProvisionCNI, current.ServerArgs.CNI.Default, cfg.ImportCNI)
 }
 
 var _ = ReportAfterSuite("Rancher Day-1 Operations Test Suite",
