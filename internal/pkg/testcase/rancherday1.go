@@ -453,6 +453,10 @@ func (r *RancherDay1) saveNodeDebug(save func(name, out string, err error)) {
 		save(name+"-system-agent-journal.log", out, err)
 		out, err = onNode(ip, productJournal, time.Minute)
 		save(name+"-"+r.Product+"-journal.log", out, err)
+		if strings.HasPrefix(name, "day1-custom-") {
+			out, err = onNode(ip, agentPathReport, time.Minute)
+			save(name+"-system-agent-path.txt", out, err)
+		}
 	}
 
 	kubectl := downstreamKubectl(r.Product)
@@ -757,6 +761,17 @@ func (r *RancherDay1) waitClusterVersion(name, id, kubectlIP, version string, no
 	}, timeout, "20s").Should(Succeed(), "%s did not become ready on %s", name, version)
 	resources.LogLevel("info", "%s is ready on %s with %d nodes", name, version, nodes)
 }
+
+// agentPathReport shows how rancher-system-agent resolves the plan's bare `k3s`/`rke2` command.
+// On a /usr/local mount (SLES btrfs subvolume) the agent installs to /opt and writes a PATH into
+// its env file; only PATH lines are printed, since that file can also hold proxy credentials.
+const agentPathReport = `sudo sh -c '
+echo "== unit"; systemctl cat rancher-system-agent 2>&1 | grep -E "ExecStart|EnvironmentFile"
+echo "== agent process PATH"; pid=$(systemctl show -p MainPID --value rancher-system-agent)
+if [ "${pid:-0}" -gt 0 ]; then tr "\0" "\n" < "/proc/$pid/environ" | grep "^PATH="; else echo "agent not running"; fi
+echo "== env file PATH"; grep -h "^PATH=" /etc/systemd/system/rancher-system-agent.env 2>/dev/null || echo "none"
+echo "== /usr/local mount"; findmnt -no SOURCE,FSTYPE,OPTIONS /usr/local 2>/dev/null || echo "not a separate mount"
+echo "== binaries"; ls -l /usr/local/bin/k3s /usr/local/bin/rke2 /usr/bin/rke2 /opt/bin/k3s /opt/rke2/bin/rke2 2>&1'`
 
 // systemAgentErrors returns the instructions the custom nodes' rancher-system-agent failed to run
 // in the last hour, e.g. `exec: "k3s": executable file not found in $PATH`.

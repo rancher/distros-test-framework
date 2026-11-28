@@ -194,7 +194,7 @@ Artifacts are written to `artifacts/rancherday1/`. Jenkins archives them as buil
     - `fleet-default` events, `cattle-system` pods and the host cluster's nodes;
     - the key settings: server URL and version, KDM URL, default versions, version management;
   - from each downstream cluster (`custom-*`/`import-*`): its nodes, all pods, cluster-agent logs, and the system-upgrade-controller plans, jobs and log used by imported upgrades;
-  - per downstream node, `<node>-system-agent-journal.log` (the last 2000 lines of `rancher-system-agent`, which runs Rancher's plans such as `k3s etcd-snapshot save`) and `<node>-<product>-journal.log`;
+  - per downstream node, `<node>-system-agent-journal.log` (the last 2000 lines of `rancher-system-agent`, which runs Rancher's plans such as `k3s etcd-snapshot save`) and `<node>-<product>-journal.log`; custom nodes also get `<node>-system-agent-path.txt`, which shows the agent's process and env-file `PATH`, whether `/usr/local` is a separate mount, and where the k3s/rke2 binary really is;
   - the browser console.
 
 The job log also records every command the workflow runs and its output (tail): settings changes, cluster manifests, node registration, standalone installs and their `config.yaml`, the import, the snapshot/restore/upgrade patches, and the marker ConfigMap checks. Registration and join tokens are always shown as `<token>`/`<join-token>`. Long waits log the observed state (ready flag, Rancher version, each node's version, snapshot/restore phase) whenever it changes. When Rancher marks a snapshot or restore `Failed`, the spec fails at once, because a new request is needed to retry. The failure message then quotes the custom nodes' `rancher-system-agent` errors from the last hour.
