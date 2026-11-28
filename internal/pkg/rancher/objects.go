@@ -139,10 +139,11 @@ func (t *RegistrationToken) Fill(token string) {
 	t.InsecureCommand = strings.ReplaceAll(t.InsecureCommand, tokenPlaceholder, token)
 }
 
-// Redact replaces the token in s, so commands and their output can be logged.
+// Redact replaces the token in s, so commands and their output can be logged. Without a known
+// token it cannot tell what to mask, so it withholds s entirely.
 func (t *RegistrationToken) Redact(s string) string {
 	if t.Token == "" {
-		return s
+		return "<withheld: registration token unknown>"
 	}
 
 	return strings.ReplaceAll(s, t.Token, "<token>")

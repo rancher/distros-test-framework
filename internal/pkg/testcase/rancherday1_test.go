@@ -17,3 +17,35 @@ func TestWebhookRolledOut(t *testing.T) {
 		}
 	}
 }
+
+func TestTailLines(t *testing.T) {
+	if got := tailLines("a\nb", 5); got != "a\nb" {
+		t.Errorf("short output changed: %q", got)
+	}
+	if got := tailLines("1\n2\n3\n4", 2); got != "... (2 earlier lines)\n3\n4" {
+		t.Errorf("tailLines = %q", got)
+	}
+}
+
+func TestLogChange(t *testing.T) {
+	var last string
+	logChange(&last, "w", "ready=false")
+	logChange(&last, "w", "ready=false")
+	if last != "ready=false" {
+		t.Fatalf("last = %q", last)
+	}
+	logChange(&last, "w", "ready=true")
+	if last != "ready=true" {
+		t.Fatalf("state change not recorded: %q", last)
+	}
+}
+
+func TestNodeVersions(t *testing.T) {
+	got := nodeVersions("ip-1=v1.37.3-rc1+k3s1 ip-2=v1.37.2+k3s1 ")
+	if got != "v1.37.3-rc1+k3s1 v1.37.2+k3s1" {
+		t.Fatalf("nodeVersions = %q", got)
+	}
+	if nodeVersions("") != "" {
+		t.Fatal("empty node list must give no versions")
+	}
+}

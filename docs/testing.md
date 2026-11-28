@@ -182,7 +182,18 @@ Steps run with `ContinueOnFailure`: the import and its upgrade still run when a 
 
 Artifacts are written to `artifacts/rancherday1/`. Jenkins archives them as build artifacts, except `rancher-access.txt`, which holds the admin password: Jenkins deletes it instead of archiving it. On Jenkins, the admin password is therefore the job's `bootstrapPassword` chart arg, or, if that's unset, Rancher's `bootstrap-secret`.
 - `screenshots/NN-*.png`: the dropdowns, plus every cluster after each successful operation.
-- `debug/NN/`: written per failed spec. It holds the failure message (`spec.txt`), Rancher logs, provisioning/control-plane/machine/snapshot objects, events, downstream node journals, cluster-agent logs and the browser console.
+- `debug/NN/`: written per failed spec. It holds:
+  - `spec.txt`: the failure message;
+  - from the Rancher host cluster:
+    - the Rancher and `rancher-webhook` logs;
+    - provisioning/management clusters, control planes, machines (wide and YAML) and etcd snapshots;
+    - `fleet-default` events, `cattle-system` pods and the host cluster's nodes;
+    - the key settings: server URL and version, KDM URL, default versions, version management;
+  - from each downstream cluster (`custom-*`/`import-*`): its nodes, all pods, cluster-agent logs, and the system-upgrade-controller plans, jobs and log used by imported upgrades;
+  - per downstream node, the journal of `rancher-system-agent` and the product service;
+  - the browser console.
+
+The job log also records every command the workflow runs and its output (tail): settings changes, cluster manifests, node registration, standalone installs and their `config.yaml`, the import, the snapshot/restore/upgrade patches, and the marker ConfigMap checks. Registration and join tokens are always shown as `<token>`/`<join-token>`. Long waits log the observed state (ready flag, Rancher version, each node's version, snapshot/restore phase) whenever it changes.
 - `screenshots/NN-FAILED-<spec>-page.png` and `NN-FAILED-<spec>-clusters.png`, per failed spec. The first is the page the browser was on; it explains UI failures, but for API-driven steps it's whatever an earlier UI step left open. The second is a fresh Cluster Management list showing every cluster's state and version at the time of the failure.
 
 Credentials: the browser authenticates with an API session token set as an `httpOnly` cookie, so no password is typed or rendered. A screenshot is refused when the page shows the bootstrap password, the session token or a registration token. Registration and import commands are sent over SSH stdin, so their tokens never appear in logs or errors.

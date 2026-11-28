@@ -285,8 +285,8 @@ func TestRegistrationAndImportCommand(t *testing.T) {
 		!strings.Contains(got, "/v3/import/<token>_c-m-1.yaml") {
 		t.Fatalf("Redact left the token: %q", got)
 	}
-	if got := (&RegistrationToken{}).Redact("unchanged"); got != "unchanged" {
-		t.Fatalf("Redact without a token = %q", got)
+	if got := (&RegistrationToken{}).Redact("curl .../v3/import/abc_c.yaml"); strings.Contains(got, "abc") {
+		t.Fatalf("Redact without a known token must withhold, got %q", got)
 	}
 	if got := tok.Secrets(); got[0] != "realtoken54" {
 		t.Fatalf("Secrets() = %q", got)
