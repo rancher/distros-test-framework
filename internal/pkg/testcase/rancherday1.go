@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -268,9 +269,23 @@ func (r *RancherDay1) ImportStandalone() {
 		func(t *rancher.RegistrationToken) string { return t.InsecureCommand })
 	cmd, err := rancher.ImportCommand(token.InsecureCommand, downstreamKubectl(r.Product))
 	Expect(err).NotTo(HaveOccurred())
+	// The token in the manifest URL registers clusters to this Rancher, so it is masked in the log.
+	resources.LogLevel("info", "Importing %s into Rancher from node %s with: %s",
+		day1ImportCluster, r.importKubectlIP, token.Redact(cmd))
+	attempt := 0
 	Eventually(func() error {
-		_, err = resources.RunCommandOnNodeWithStdin("sudo sh -s", r.importKubectlIP, strings.NewReader(cmd+"\n"))
-		return err
+		attempt++
+		out, runErr := resources.RunCommandOnNodeWithStdin("sudo sh -s", r.importKubectlIP, strings.NewReader(cmd+"\n"))
+		if runErr != nil {
+			resources.LogLevel("warn", "Import attempt %d on %s failed: %s", attempt, r.importKubectlIP,
+				token.Redact(runErr.Error()))
+
+			return errors.New(token.Redact(runErr.Error()))
+		}
+		resources.LogLevel("info", "Import attempt %d on %s output:\n%s", attempt, r.importKubectlIP,
+			token.Redact(strings.TrimSpace(out)))
+
+		return nil
 	}, "10m", "20s").Should(Succeed(), "apply rancher import manifest on %s", r.importKubectlIP)
 
 	r.waitClusterVersion(day1ImportCluster, id, r.importKubectlIP, r.PreviousVersion, len(r.ImportNodes), "20m")

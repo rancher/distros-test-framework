@@ -139,6 +139,15 @@ func (t *RegistrationToken) Fill(token string) {
 	t.InsecureCommand = strings.ReplaceAll(t.InsecureCommand, tokenPlaceholder, token)
 }
 
+// Redact replaces the token in s, so commands and their output can be logged.
+func (t *RegistrationToken) Redact(s string) string {
+	if t.Token == "" {
+		return s
+	}
+
+	return strings.ReplaceAll(s, t.Token, "<token>")
+}
+
 // Secrets returns every value that must stay out of logs and screenshots: the token and both commands.
 func (t *RegistrationToken) Secrets() []string {
 	return []string{t.Token, t.InsecureNodeCommand, t.InsecureCommand}

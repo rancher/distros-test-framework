@@ -280,6 +280,14 @@ func TestRegistrationAndImportCommand(t *testing.T) {
 		!strings.Contains(tok.InsecureCommand, "/v3/import/realtoken54_c-m-1.yaml") {
 		t.Fatalf("Fill left templates: %+v", tok)
 	}
+	redacted := tok.Redact(tok.InsecureCommand + " -> error from /v3/import/realtoken54_c-m-1.yaml")
+	if got := redacted; strings.Contains(got, "realtoken54") ||
+		!strings.Contains(got, "/v3/import/<token>_c-m-1.yaml") {
+		t.Fatalf("Redact left the token: %q", got)
+	}
+	if got := (&RegistrationToken{}).Redact("unchanged"); got != "unchanged" {
+		t.Fatalf("Redact without a token = %q", got)
+	}
 	if got := tok.Secrets(); got[0] != "realtoken54" {
 		t.Fatalf("Secrets() = %q", got)
 	}
