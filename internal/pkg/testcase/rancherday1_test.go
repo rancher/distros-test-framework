@@ -1,6 +1,12 @@
 package testcase
 
-import "testing"
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/onsi/gomega"
+)
 
 func TestWebhookRolledOut(t *testing.T) {
 	for status, want := range map[string]bool{
@@ -47,5 +53,20 @@ func TestNodeVersions(t *testing.T) {
 	}
 	if nodeVersions("") != "" {
 		t.Fatal("empty node list must give no versions")
+	}
+}
+
+// The snapshot/restore wait relies on StopTrying(...).Now() inside a func(g Gomega) poll ending the
+// wait at once with its message, instead of polling until the timeout.
+func TestStopTryingEndsWaitAtOnce(t *testing.T) {
+	var msg string
+	g := gomega.NewGomega(func(m string, _ ...int) { msg = m })
+	start := time.Now()
+	g.Eventually(func(g gomega.Gomega) {
+		gomega.StopTrying("rancher reports etcd snapshot create Failed").Now()
+		g.Expect(true).To(gomega.BeFalse())
+	}, "20m", "20s").Should(gomega.Succeed())
+	if elapsed := time.Since(start); elapsed > 5*time.Second || !strings.Contains(msg, "Failed") {
+		t.Fatalf("StopTrying took %s, message %q", elapsed, msg)
 	}
 }

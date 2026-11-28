@@ -59,6 +59,21 @@ func (cp *ControlPlane) SnapshotCreated(generation int) bool {
 		s.ETCDSnapshotCreatePhase == "Finished" && cp.Ready()
 }
 
+// SnapshotCreateFailed reports whether Rancher gave up on snapshot request generation; a new
+// generation is needed to retry, so waiting longer cannot help.
+func (cp *ControlPlane) SnapshotCreateFailed(generation int) bool {
+	s := cp.Status
+	return s.ETCDSnapshotCreate != nil && s.ETCDSnapshotCreate.Generation == generation &&
+		s.ETCDSnapshotCreatePhase == "Failed"
+}
+
+// SnapshotRestoreFailed reports whether Rancher gave up on restore request generation.
+func (cp *ControlPlane) SnapshotRestoreFailed(generation int) bool {
+	s := cp.Status
+	return s.ETCDSnapshotRestore != nil && s.ETCDSnapshotRestore.Generation == generation &&
+		s.ETCDSnapshotRestorePhase == "Failed"
+}
+
 // SnapshotRestored reports whether restore request generation has finished on a ready control plane.
 func (cp *ControlPlane) SnapshotRestored(generation int) bool {
 	s := cp.Status

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -210,9 +211,9 @@ func (r *RancherDay1) SnapshotCustom() {
 	before, err := rancher.SnapshotNames(listSnapshots())
 	Expect(err).NotTo(HaveOccurred())
 	gen := bumpGeneration("etcdSnapshotCreate", `{"generation":%d}`)
-	waitControlPlane("etcd snapshot create", "20m", func(cp *rancher.ControlPlane) bool {
-		return cp.SnapshotCreated(gen)
-	})
+	r.waitControlPlane("etcd snapshot create", "20m",
+		func(cp *rancher.ControlPlane) bool { return cp.SnapshotCreated(gen) },
+		func(cp *rancher.ControlPlane) bool { return cp.SnapshotCreateFailed(gen) })
 
 	Eventually(func() error {
 		r.snapshot, r.snapshotFile, err = rancher.NewSnapshot(listSnapshots(), before)
@@ -238,9 +239,9 @@ func (r *RancherDay1) RestoreCustom() {
 
 	restore := fmt.Sprintf(`{"name":%q,"generation":%%d,"restoreRKEConfig":"none"}`, r.snapshot)
 	gen := bumpGeneration("etcdSnapshotRestore", restore)
-	waitControlPlane("etcd snapshot restore", "40m", func(cp *rancher.ControlPlane) bool {
-		return cp.SnapshotRestored(gen)
-	})
+	r.waitControlPlane("etcd snapshot restore", "40m",
+		func(cp *rancher.ControlPlane) bool { return cp.SnapshotRestored(gen) },
+		func(cp *rancher.ControlPlane) bool { return cp.SnapshotRestoreFailed(gen) })
 
 	getCmd := kubectl + " get configmap " + day1Marker + " -n default -o jsonpath={.data.phase}"
 	Eventually(func() error {
@@ -444,11 +445,14 @@ func (r *RancherDay1) CollectDebug(spec, failure string) {
 }
 
 func (r *RancherDay1) saveNodeDebug(save func(name, out string, err error)) {
-	journal := fmt.Sprintf("sudo journalctl -u rancher-system-agent -u %[1]s -u %[1]s-server -u %[1]s-agent"+
-		" -n 400 --no-pager", r.Product)
+	// Separate journals: the product's webhook warnings can otherwise push the agent's errors out.
+	agentJournal := "sudo journalctl -u rancher-system-agent -n 2000 --no-pager"
+	productJournal := fmt.Sprintf("sudo journalctl -u %[1]s -u %[1]s-server -u %[1]s-agent -n 400 --no-pager", r.Product)
 	for name, ip := range r.nodeIPs {
-		out, err := onNode(ip, journal, time.Minute)
-		save(name+"-journal.log", out, err)
+		out, err := onNode(ip, agentJournal, time.Minute)
+		save(name+"-system-agent-journal.log", out, err)
+		out, err = onNode(ip, productJournal, time.Minute)
+		save(name+"-"+r.Product+"-journal.log", out, err)
 	}
 
 	kubectl := downstreamKubectl(r.Product)
@@ -754,6 +758,30 @@ func (r *RancherDay1) waitClusterVersion(name, id, kubectlIP, version string, no
 	resources.LogLevel("info", "%s is ready on %s with %d nodes", name, version, nodes)
 }
 
+// systemAgentErrors returns the instructions the custom nodes' rancher-system-agent failed to run
+// in the last hour, e.g. `exec: "k3s": executable file not found in $PATH`.
+func (r *RancherDay1) systemAgentErrors() string {
+	var lines []string
+	for name, ip := range r.nodeIPs {
+		if !strings.HasPrefix(name, "day1-custom-") {
+			continue
+		}
+		out, err := onNode(ip, `sudo journalctl -u rancher-system-agent --since "-1h" --no-pager |`+
+			` grep -E "error executing instruction|level=error" | tail -n 5`, time.Minute)
+		if err != nil {
+			lines = append(lines, fmt.Sprintf("%s (%s): could not read journal: %v", name, ip, err))
+		} else if out = strings.TrimSpace(out); out != "" {
+			lines = append(lines, fmt.Sprintf("%s (%s):\n%s", name, ip, out))
+		}
+	}
+	if len(lines) == 0 {
+		return "none found"
+	}
+	sort.Strings(lines)
+
+	return strings.Join(lines, "\n")
+}
+
 // nodeVersions turns "name=version name=version" into the space-separated versions.
 func nodeVersions(pairs string) string {
 	var versions []string
@@ -790,7 +818,9 @@ func bumpGeneration(field, body string) int {
 	return gen
 }
 
-func waitControlPlane(what, timeout string, done func(*rancher.ControlPlane) bool) {
+// waitControlPlane waits until done; once failed is true Rancher has given up on the request,
+// so it stops at once and reports what the custom nodes' system agents logged.
+func (r *RancherDay1) waitControlPlane(what, timeout string, done, failed func(*rancher.ControlPlane) bool) {
 	var last string
 	Eventually(func(g Gomega) {
 		raw, err := rancherKubectl("get", "rkecontrolplanes.rke.cattle.io", "-n", rancher.FleetNamespace,
@@ -800,6 +830,10 @@ func waitControlPlane(what, timeout string, done func(*rancher.ControlPlane) boo
 		g.Expect(err).NotTo(HaveOccurred())
 		logChange(&last, "Waiting for "+what+" on "+day1CustomCluster, fmt.Sprintf("create=%s restore=%s ready=%v",
 			cp.Status.ETCDSnapshotCreatePhase, cp.Status.ETCDSnapshotRestorePhase, cp.Ready()))
+		if failed(cp) {
+			StopTrying(fmt.Sprintf("rancher reports %s Failed on %s; rancher-system-agent errors:\n%s",
+				what, day1CustomCluster, r.systemAgentErrors())).Now()
+		}
 		g.Expect(done(cp)).To(BeTrue(), "%s not finished: create=%s restore=%s ready=%v", what,
 			cp.Status.ETCDSnapshotCreatePhase, cp.Status.ETCDSnapshotRestorePhase, cp.Ready())
 	}, timeout, "20s").Should(Succeed(), "%s on %s", what, day1CustomCluster)

@@ -234,6 +234,16 @@ func TestControlPlanePhases(t *testing.T) {
 		t.Error("restore reported finished while phase is Restore")
 	}
 
+	failed, _ := ParseControlPlane(`{"status":{"conditions":[{"type":"Ready","status":"True"}],
+		"etcdSnapshotCreate":{"generation":1},"etcdSnapshotCreatePhase":"Failed",
+		"etcdSnapshotRestore":{"generation":2},"etcdSnapshotRestorePhase":"Failed"}}`)
+	if !failed.SnapshotCreateFailed(1) || failed.SnapshotCreateFailed(2) || failed.SnapshotCreated(1) {
+		t.Error("SnapshotCreateFailed must match only the failed generation") // observed on k3s v1.37.3-rc1 / Rancher 2.16
+	}
+	if !failed.SnapshotRestoreFailed(2) || cp.SnapshotRestoreFailed(1) {
+		t.Error("SnapshotRestoreFailed must match only a failed restore generation")
+	}
+
 	notReady, _ := ParseControlPlane(`{"status":{"conditions":[{"type":"Ready","status":"False"}],
 		"etcdSnapshotCreate":{"generation":2},"etcdSnapshotCreatePhase":"Finished"}}`)
 	if notReady.SnapshotCreated(2) {
