@@ -205,12 +205,17 @@ func ImportCommand(insecureCommand, kubectl string) (string, error) {
 	return strings.Replace(insecureCommand, pipe, "| "+kubectl+" apply", 1), nil
 }
 
-// ClusterManifest renders a provisioning.cattle.io/v1 Cluster. An empty version makes it an imported cluster.
-func ClusterManifest(name, kubernetesVersion string) (string, error) {
+// ClusterManifest renders a provisioning.cattle.io/v1 Cluster. An empty version makes it an imported cluster;
+// an empty cni leaves the distro default CNI.
+func ClusterManifest(name, kubernetesVersion, cni string) (string, error) {
 	spec := map[string]any{}
 	if kubernetesVersion != "" {
 		spec["kubernetesVersion"] = kubernetesVersion
-		spec["rkeConfig"] = map[string]any{}
+		rkeConfig := map[string]any{}
+		if cni != "" {
+			rkeConfig["machineGlobalConfig"] = map[string]any{"cni": cni}
+		}
+		spec["rkeConfig"] = rkeConfig
 	}
 	b, err := json.Marshal(map[string]any{
 		"apiVersion": "provisioning.cattle.io/v1",

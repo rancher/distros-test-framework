@@ -43,6 +43,11 @@ type RancherDay1Config struct {
 	ResourceName    string
 	CustomNodes     [][]string // roles per custom cluster node, from rancher.ParseLayout
 	ImportNodes     [][]string // roles per imported cluster node; servers first
+	CustomCNI       string     // rke2 custom cluster cni; empty keeps the distro default
+	ImportCNI       string     // rke2 standalone server cni; empty keeps the distro default
+	// ImportServerFlags and ImportWorkerFlags are extra config.yaml settings for the rke2 standalone nodes.
+	ImportServerFlags, ImportWorkerFlags map[string]any
+	ImportOptionalFiles                  []rancher.OptionalFile // fetched on standalone servers before rke2 starts
 	// ForcePasswordChange makes Rancher ask for a new admin password at the next UI login after the run.
 	ForcePasswordChange bool
 }
@@ -171,7 +176,8 @@ func (r *RancherDay1) CheckCreateDropdown() {
 // ProvisionCustom creates a custom cluster on the version under test and registers the CustomNodes layout.
 func (r *RancherDay1) ProvisionCustom() {
 	r.requireAPI()
-	id := createRancherCluster(day1CustomCluster, r.Version)
+	resources.LogLevel("debug", "Custom cluster cni %q (empty is the distro default)", r.CustomCNI)
+	id := createRancherCluster(day1CustomCluster, r.Version, r.CustomCNI)
 	token := r.registrationToken(id, "node command",
 		func(t *rancher.RegistrationToken) string { return t.InsecureNodeCommand })
 
@@ -195,6 +201,7 @@ func (r *RancherDay1) ProvisionCustom() {
 
 	r.waitClusterVersion(day1CustomCluster, id, r.customKubectlIP, r.Version, len(r.CustomNodes), "40m")
 	r.customID, r.customReady = id, true
+	r.logNodeConfigs("day1-custom-")
 	r.openAndShoot(clusterListPath, day1CustomCluster, "custom-provisioned-"+r.Version)
 }
 
@@ -279,8 +286,9 @@ func (r *RancherDay1) ImportStandalone() {
 	r.installStandalone(ips, privateIPs[0])
 	resources.LogLevel("info", "Standalone %s %s cluster installed; servers: %s; agents: %s",
 		r.Product, r.PreviousVersion, strings.Join(servers, ", "), orNone(agents))
+	r.logNodeConfigs("day1-import-")
 
-	id := createRancherCluster(day1ImportCluster, "")
+	id := createRancherCluster(day1ImportCluster, "", "")
 	token := r.registrationToken(id, "import command",
 		func(t *rancher.RegistrationToken) string { return t.InsecureCommand })
 	cmd, err := rancher.ImportCommand(token.InsecureCommand, downstreamKubectl(r.Product))
@@ -311,10 +319,12 @@ func (r *RancherDay1) ImportStandalone() {
 
 // installStandalone starts the first server with cluster-init, then joins the other servers one at a time and the agents.
 func (r *RancherDay1) installStandalone(ips []string, firstPrivateIP string) {
+	first := map[string]any{}
 	if r.Product == "k3s" {
 		// rke2 always runs embedded etcd; k3s needs cluster-init for servers to join.
-		r.writeProductConfig(ips[0], "cluster-init: true\n", "cluster-init: true\n")
+		first["cluster-init"] = true
 	}
+	r.prepareStandaloneNode(ips[0], "server", first)
 	install := standaloneInstallCmd(r.Product, r.PreviousVersion, "server")
 	out, err := onNode(ips[0], install, 15*time.Minute)
 	logCommand("Install first "+r.Product+" server on "+ips[0], install, out, err)
@@ -332,14 +342,12 @@ func (r *RancherDay1) installStandalone(ips []string, firstPrivateIP string) {
 		port = "9345"
 	}
 	joinURL := "https://" + net.JoinHostPort(firstPrivateIP, port)
-	join := fmt.Sprintf("server: %q\ntoken: %q\n", joinURL, joinToken)
-	joinLogged := fmt.Sprintf("server: %q\ntoken: <join-token>\n", joinURL)
 	for i := 1; i < len(ips); i++ {
 		kind := "agent"
 		if rancher.IsServer(r.ImportNodes[i]) {
 			kind = "server"
 		}
-		r.writeProductConfig(ips[i], join, joinLogged)
+		r.prepareStandaloneNode(ips[i], kind, map[string]any{"server": joinURL, "token": joinToken})
 		install = standaloneInstallCmd(r.Product, r.PreviousVersion, kind)
 		out, err = onNode(ips[i], install, 15*time.Minute)
 		logCommand("Join "+r.Product+" "+kind+" "+ips[i]+" to "+joinURL, install, out, err)
@@ -347,15 +355,100 @@ func (r *RancherDay1) installStandalone(ips []string, firstPrivateIP string) {
 	}
 }
 
+// prepareStandaloneNode prepares the host for the node's flags and writes its config.yaml;
+// owned holds the settings the test controls, which the flags may not override.
+func (r *RancherDay1) prepareStandaloneNode(ip, kind string, owned map[string]any) {
+	flags := r.ImportWorkerFlags
+	if kind == "server" {
+		flags = r.ImportServerFlags
+		if r.ImportCNI != "" {
+			owned["cni"] = r.ImportCNI
+		}
+		for _, f := range r.ImportOptionalFiles {
+			r.fetchOptionalFile(ip, f)
+		}
+	}
+	if r.Product == "rke2" && rancher.IsCIS(flags) {
+		// rke2 refuses to start with profile: cis until the etcd user and CIS sysctls exist.
+		out, err := onNode(ip, cisHostPrep, 2*time.Minute)
+		logCommand("Prepare "+ip+" for the rke2 CIS profile", cisHostPrep, out, err)
+		Expect(err).NotTo(HaveOccurred(), "prepare %s for the rke2 CIS profile", ip)
+	}
+	content, err := rancher.NodeConfig(flags, owned)
+	Expect(err).NotTo(HaveOccurred(), "build %s config for %s", kind, ip)
+	if content != "" {
+		r.writeProductConfig(ip, content)
+	}
+}
+
+// cisHostPrep is the rke2 CIS host setup from the hardening guide, as the qa-infra playbook applies it.
+const cisHostPrep = `sudo sh -c 'getent passwd etcd >/dev/null || useradd -r -c "etcd user" -s /sbin/nologin -M etcd -U
+printf "%s\n" vm.panic_on_oom=0 vm.overcommit_memory=1 kernel.panic=10 kernel.panic_on_oops=1 \
+  kernel.keys.root_maxbytes=25000000 > /etc/sysctl.d/60-rke2-cis.conf && systemctl restart systemd-sysctl'`
+
+// fetchOptionalFile downloads one OPTIONAL_FILES entry, already validated by rancher.ParseOptionalFiles.
+func (r *RancherDay1) fetchOptionalFile(ip string, f rancher.OptionalFile) {
+	dest := resources.ShellQuote(f.Dest)
+	cmd := "sudo mkdir -p " + resources.ShellQuote(filepath.Dir(f.Dest)) +
+		" && sudo curl -sfL --retry 3 -o " + dest + " " + resources.ShellQuote(f.URL) + " && sudo chmod 644 " + dest
+	if f.SHA256 != "" {
+		cmd += " && echo " + resources.ShellQuote(f.SHA256+"  "+f.Dest) + " | sudo sha256sum -c -"
+	}
+	out, err := onNode(ip, cmd, 2*time.Minute)
+	logCommand("Fetch optional file "+f.Dest+" on "+ip, cmd, out, err)
+	Expect(err).NotTo(HaveOccurred(), "fetch optional file %s on %s", f.Dest, ip)
+}
+
 // writeProductConfig writes /etc/rancher/<product>/config.yaml over stdin so the join token stays off
-// command lines; logged is content with the token masked.
-func (r *RancherDay1) writeProductConfig(ip, content, logged string) {
+// command lines; logNodeConfigs logs the redacted result.
+func (r *RancherDay1) writeProductConfig(ip, content string) {
 	dir := "/etc/rancher/" + r.Product
 	file := dir + "/config.yaml"
 	cmd := "sudo mkdir -p " + dir + " && sudo tee " + file + " >/dev/null && sudo chmod 600 " + file
 	_, err := resources.RunCommandOnNodeWithStdin(cmd, ip, strings.NewReader(content))
-	logCommand("Write "+dir+"/config.yaml on "+ip, cmd+" <<EOF\n"+logged+"EOF", "", err)
+	logCommand("Write "+file+" on "+ip, cmd, "", err)
 	Expect(err).NotTo(HaveOccurred(), "write %s config on %s", r.Product, ip)
+}
+
+// logNodeConfigs logs, at debug level, the redacted product config of every created node whose name has prefix.
+func (r *RancherDay1) logNodeConfigs(prefix string) {
+	names := make([]string, 0, len(r.nodeIPs))
+	for name := range r.nodeIPs {
+		if strings.HasPrefix(name, prefix) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		resources.LogLevel("debug", "%s config on %s (%s), secrets redacted:\n%s",
+			r.Product, name, r.nodeIPs[name], r.nodeConfig(r.nodeIPs[name]))
+	}
+}
+
+// nodeConfig returns the node's config.yaml and config.yaml.d files with secret values masked.
+func (r *RancherDay1) nodeConfig(ip string) string {
+	dir := "/etc/rancher/" + r.Product
+	list, err := onNode(ip, "sudo sh -c 'ls "+dir+"/config.yaml "+dir+"/config.yaml.d/*.yaml 2>/dev/null; true'",
+		time.Minute)
+	if err != nil {
+		return "list config files: " + err.Error()
+	}
+	var b strings.Builder
+	for _, file := range strings.Fields(list) {
+		raw, cerr := onNode(ip, "sudo cat "+resources.ShellQuote(file), time.Minute)
+		if cerr == nil {
+			raw, cerr = rancher.RedactConfig(raw)
+		}
+		if cerr != nil {
+			raw = "unavailable: " + cerr.Error()
+		}
+		fmt.Fprintf(&b, "== %s\n%s\n", file, strings.TrimSpace(raw))
+	}
+	if b.Len() == 0 {
+		return "no config files"
+	}
+
+	return b.String()
 }
 
 // CheckImportUpgradeDropdown screenshots the imported cluster's edit dropdown and checks the version under test is offered.
@@ -453,6 +546,7 @@ func (r *RancherDay1) saveNodeDebug(save func(name, out string, err error)) {
 		save(name+"-system-agent-journal.log", out, err)
 		out, err = onNode(ip, productJournal, time.Minute)
 		save(name+"-"+r.Product+"-journal.log", out, err)
+		save(name+"-"+r.Product+"-config.txt", r.nodeConfig(ip), nil)
 		if strings.HasPrefix(name, "day1-custom-") {
 			out, err = onNode(ip, agentPathReport, time.Minute)
 			save(name+"-system-agent-path.txt", out, err)
@@ -646,8 +740,8 @@ func (r *RancherDay1) openAndShoot(path, waitText, name string) {
 	resources.LogLevel("info", "Screenshot: %s", shot)
 }
 
-func createRancherCluster(name, version string) string {
-	manifest, err := rancher.ClusterManifest(name, version)
+func createRancherCluster(name, version, cni string) string {
+	manifest, err := rancher.ClusterManifest(name, version, cni)
 	Expect(err).NotTo(HaveOccurred())
 	f, err := os.CreateTemp("", name+"-*.json")
 	Expect(err).NotTo(HaveOccurred())

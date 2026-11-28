@@ -323,7 +323,7 @@ func TestRegistrationAndImportCommand(t *testing.T) {
 }
 
 func TestClusterManifest(t *testing.T) {
-	custom, err := ClusterManifest("day1-custom", "v1.37.2+k3s1")
+	custom, err := ClusterManifest("day1-custom", "v1.37.2+k3s1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +339,16 @@ func TestClusterManifest(t *testing.T) {
 		t.Fatalf("custom manifest = %s", custom)
 	}
 
-	imported, _ := ClusterManifest("day1-import", "")
+	if strings.Contains(custom, "machineGlobalConfig") {
+		t.Fatalf("empty cni must keep the distro default: %s", custom)
+	}
+
+	cilium, _ := ClusterManifest("day1-custom", "v1.37.2+rke2r1", "cilium")
+	if !strings.Contains(cilium, `"machineGlobalConfig":{"cni":"cilium"}`) {
+		t.Fatalf("cni manifest = %s", cilium)
+	}
+
+	imported, _ := ClusterManifest("day1-import", "", "")
 	if strings.Contains(imported, "rkeConfig") || strings.Contains(imported, "kubernetesVersion") {
 		t.Fatalf("imported manifest must have an empty spec: %s", imported)
 	}

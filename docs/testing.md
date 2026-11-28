@@ -171,6 +171,26 @@ Node layouts are comma-separated `roles:count` groups. Roles are `etcd`, `contro
 - `importNodes` must start with `etcd+controlplane` servers and may add `worker` agents. The first server starts with `cluster-init`; the other servers and agents join it over its private IP.
 - The join token is written to `/etc/rancher/<product>/config.yaml` over SSH stdin, so it never appears on a command line.
 
+The downstream clusters' CNI and the standalone cluster's hardening are separate from the host cluster's `SERVER_FLAGS`. These options are **rke2-only**: the suite rejects them for k3s, so k3s clusters always use their defaults.
+
+| Flag (env) | Default | Applies to |
+|---|---|---|
+| `-customCni` (`CUSTOM_CNI`) | empty: the rke2 default (canal) | custom cluster, as `rkeConfig.machineGlobalConfig.cni` |
+| `-importCni` (`IMPORT_CNI`) | empty: the rke2 default (canal) | standalone servers' `config.yaml` `cni:` |
+| `-importServerFlags` (`IMPORT_SERVER_FLAGS`) | empty | extra `config.yaml` lines for standalone servers, `\n`-separated like createcluster `server_flags` |
+| `-importWorkerFlags` (`IMPORT_WORKER_FLAGS`) | empty | extra `config.yaml` lines for standalone agents |
+| `-importOptionalFiles` (`IMPORT_OPTIONAL_FILES`) | empty | space-separated `dest,url[,sha256]` files fetched on standalone servers before rke2 starts (`https` only) |
+
+To import a hardened standalone cluster into Rancher on a hardened rke2 host, pass the createcluster job's CIS options:
+```
+-importServerFlags "profile: cis\npod-security-admission-config-file: /etc/rancher/rke2/custom-psa.yaml"
+-importWorkerFlags "profile: cis"
+-importOptionalFiles "/etc/rancher/rke2/custom-psa.yaml,https://gist.githubusercontent.com/rancher-max/e1c728805b1e5aae8b547b075261bb56/raw/f4fb18e53d458d093a6b3dfe113649fc7e0dea5d/pod_security_config.yaml"
+```
+On a node whose flags set `profile: cis`, the suite first creates the `etcd` user and writes the CIS sysctls to `/etc/sysctl.d/60-rke2-cis.conf`, like the qa-infra playbook. The flags may not set `server`, `token`, or `cluster-init`, which the suite writes itself. They may not set `cni` when `-importCni` is given. These conflicts are rejected before any infrastructure is created.
+
+Once each downstream cluster is up, the suite logs the `/etc/rancher/<product>/config.yaml` and `config.yaml.d/*.yaml` of every node it created, at debug level (`LOG_LEVEL=debug`). Values of keys containing `token`, `secret`, `password`, `access-key`, or `datastore-endpoint` are shown as `<redacted>`.
+
 Steps run with `ContinueOnFailure`: the import and its upgrade still run when a custom-cluster step fails, and steps whose prerequisite failed are skipped.
 
 - `kdmSource` takes a raw data.json `https` URL or a `rancher/kontainer-driver-metadata` PR URL, which is pinned to the PR head commit.
@@ -194,10 +214,10 @@ Artifacts are written to `artifacts/rancherday1/`. Jenkins archives them as buil
     - `fleet-default` events, `cattle-system` pods and the host cluster's nodes;
     - the key settings: server URL and version, KDM URL, default versions, version management;
   - from each downstream cluster (`custom-*`/`import-*`): its nodes, all pods, cluster-agent logs, and the system-upgrade-controller plans, jobs and log used by imported upgrades;
-  - per downstream node, `<node>-system-agent-journal.log` (the last 2000 lines of `rancher-system-agent`, which runs Rancher's plans such as `k3s etcd-snapshot save`) and `<node>-<product>-journal.log`; custom nodes also get `<node>-system-agent-path.txt`, which shows the agent's process and env-file `PATH`, whether `/usr/local` is a separate mount, and where the k3s/rke2 binary really is;
+  - per downstream node, `<node>-system-agent-journal.log` (the last 2000 lines of `rancher-system-agent`, which runs Rancher's plans such as `k3s etcd-snapshot save`) and `<node>-<product>-journal.log`; `<node>-<product>-config.txt` (its config files, redacted as above); custom nodes also get `<node>-system-agent-path.txt`, which shows the agent's process and env-file `PATH`, whether `/usr/local` is a separate mount, and where the k3s/rke2 binary really is;
   - the browser console.
 
-The job log also records every command the workflow runs and its output (tail): settings changes, cluster manifests, node registration, standalone installs and their `config.yaml`, the import, the snapshot/restore/upgrade patches, and the marker ConfigMap checks. Registration and join tokens are always shown as `<token>`/`<join-token>`. Long waits log the observed state (ready flag, Rancher version, each node's version, snapshot/restore phase) whenever it changes. When Rancher marks a snapshot or restore `Failed`, the spec fails at once, because a new request is needed to retry. The failure message then quotes the custom nodes' `rancher-system-agent` errors from the last hour.
+The job log also records every command the workflow runs and its output (tail): settings changes, cluster manifests, node registration, standalone installs, the import, the snapshot/restore/upgrade patches, and the marker ConfigMap checks. Registration and join tokens are always shown as `<token>`/`<join-token>`. Long waits log the observed state (ready flag, Rancher version, each node's version, snapshot/restore phase) whenever it changes. When Rancher marks a snapshot or restore `Failed`, the spec fails at once, because a new request is needed to retry. The failure message then quotes the custom nodes' `rancher-system-agent` errors from the last hour.
 - `screenshots/NN-FAILED-<spec>-page.png` and `NN-FAILED-<spec>-clusters.png`, per failed spec. The first is the page the browser was on; it explains UI failures, but for API-driven steps it's whatever an earlier UI step left open. The second is a fresh Cluster Management list showing every cluster's state and version at the time of the failure.
 
 Credentials: the browser authenticates with an API session token set as an `httpOnly` cookie, so no password is typed or rendered. A screenshot is refused when the page shows the bootstrap password, the session token or a registration token. Registration and import commands are sent over SSH stdin, so their tokens never appear in logs or errors.
@@ -214,6 +234,8 @@ Every suite flag can also be set in `config/.env`; a flag given on the command l
 | `K8S_VERSION` | `-k8sVersion` | optional; defaults to, and must equal, `INSTALL_VERSION` |
 | `K8S_PREVIOUS_VERSION` | `-k8sPreviousVersion` | released version the imported cluster starts on |
 | `CUSTOM_NODES`, `IMPORT_NODES` | `-customNodes`, `-importNodes` | node layouts |
+| `CUSTOM_CNI`, `IMPORT_CNI` | `-customCni`, `-importCni` | rke2 downstream CNI; empty is the rke2 default |
+| `IMPORT_SERVER_FLAGS`, `IMPORT_WORKER_FLAGS`, `IMPORT_OPTIONAL_FILES` | `-importServerFlags` … | rke2 standalone `config.yaml` lines and files, e.g. CIS hardening |
 | `DESTROY` | `-destroy` | keep or tear down all infrastructure |
 | `RANCHER_FORCE_PASSWORD_CHANGE` | `-rancherForcePasswordChange` | default `true`; see below |
 

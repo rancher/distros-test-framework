@@ -35,6 +35,11 @@ var (
 	customNodes     string
 	importNodes     string
 	forceReset      bool
+	customCNI       string
+	importCNI       string
+	importServer    string
+	importWorker    string
+	importFiles     string
 )
 
 // envFlags maps suite flags to config/.env variables used when the flag is not on the command line.
@@ -51,6 +56,11 @@ var envFlags = map[string]string{
 	"customNodes":                "CUSTOM_NODES",
 	"importNodes":                "IMPORT_NODES",
 	"rancherForcePasswordChange": "RANCHER_FORCE_PASSWORD_CHANGE",
+	"customCni":                  "CUSTOM_CNI",
+	"importCni":                  "IMPORT_CNI",
+	"importServerFlags":          "IMPORT_SERVER_FLAGS",
+	"importWorkerFlags":          "IMPORT_WORKER_FLAGS",
+	"importOptionalFiles":        "IMPORT_OPTIONAL_FILES",
 }
 
 func TestMain(m *testing.M) {
@@ -71,6 +81,13 @@ func TestMain(m *testing.M) {
 		"imported cluster nodes: etcd+controlplane:N servers, then worker:N agents")
 	flag.BoolVar(&forceReset, "rancherForcePasswordChange", true,
 		"with destroy=false, make Rancher ask for a new admin password at the next UI login")
+	flag.StringVar(&customCNI, "customCni", "", "rke2 only: custom cluster cni, e.g. cilium; empty is the rke2 default")
+	flag.StringVar(&importCNI, "importCni", "", "rke2 only: standalone cluster cni; empty is the rke2 default")
+	flag.StringVar(&importServer, "importServerFlags", "",
+		`rke2 only: standalone server config.yaml lines, e.g. "profile: cis\npod-security-admission-config-file: /x"`)
+	flag.StringVar(&importWorker, "importWorkerFlags", "", "rke2 only: standalone agent config.yaml lines")
+	flag.StringVar(&importFiles, "importOptionalFiles", "",
+		"rke2 only: space-separated dest,url[,sha256] files fetched on standalone servers before rke2 starts")
 	flag.Parse()
 
 	cfg, err = config.AddEnv()
@@ -98,6 +115,7 @@ func TestMain(m *testing.M) {
 		PreviousVersion: previousVersion, ResourceName: cfg.ResourceName, ForcePasswordChange: forceReset,
 	}
 	day1Cfg.CustomNodes, day1Cfg.ImportNodes = parseLayouts()
+	validateNodeOptions(&day1Cfg)
 	day1Cfg.DataURL = validateDay1(cfg.Product)
 	entrypoint.ValidateRancherDeploy(cfg, flags)
 	cluster, infraConfig = entrypoint.SetupClusterInfra(cfg)
@@ -139,6 +157,49 @@ func parseLayouts() (custom, imported [][]string) {
 	resources.LogLevel("info", "Custom cluster nodes %q, imported cluster nodes %q", customNodes, importNodes)
 
 	return custom, imported
+}
+
+// validateNodeOptions checks the rke2-only cni, flags and files options and fills them into cfg.
+func validateNodeOptions(cfg *testcase.RancherDay1Config) {
+	fail := func(format string, args ...any) {
+		resources.LogLevel("error", format+"\n", args...)
+		os.Exit(1)
+	}
+	if cfg.Product != "rke2" && importServer+importWorker+importFiles != "" {
+		fail("importServerFlags, importWorkerFlags and importOptionalFiles are rke2-only")
+	}
+	for name, cni := range map[string]string{"customCni": customCNI, "importCni": importCNI} {
+		if verr := rancher.ValidateCNI(cfg.Product, cni); verr != nil {
+			fail("%s: %v", name, verr)
+		}
+	}
+	cfg.CustomCNI, cfg.ImportCNI = customCNI, importCNI
+
+	var perr error
+	if cfg.ImportServerFlags, perr = rancher.ParseFlags(importServer); perr != nil {
+		fail("importServerFlags: %v", perr)
+	}
+	if cfg.ImportWorkerFlags, perr = rancher.ParseFlags(importWorker); perr != nil {
+		fail("importWorkerFlags: %v", perr)
+	}
+	// Fail before provisioning if the flags collide with config the test writes itself.
+	owned := map[string]any{"server": "", "token": "", "cluster-init": true}
+	if importCNI != "" {
+		owned["cni"] = importCNI
+	}
+	if _, perr = rancher.NodeConfig(cfg.ImportServerFlags, owned); perr != nil {
+		fail("importServerFlags: %v", perr)
+	}
+	if _, perr = rancher.NodeConfig(cfg.ImportWorkerFlags, map[string]any{"server": "", "token": ""}); perr != nil {
+		fail("importWorkerFlags: %v", perr)
+	}
+	if cfg.ImportOptionalFiles, perr = rancher.ParseOptionalFiles(importFiles); perr != nil {
+		fail("importOptionalFiles: %v", perr)
+	}
+	// Flag values are logged per node, redacted, once their config.yaml is written.
+	resources.LogLevel("debug", "Custom cluster cni %q; standalone cni %q, %d server flags, %d agent flags, "+
+		"%d optional files", customCNI, importCNI, len(cfg.ImportServerFlags), len(cfg.ImportWorkerFlags),
+		len(cfg.ImportOptionalFiles))
 }
 
 func validateDay1(product string) string {
