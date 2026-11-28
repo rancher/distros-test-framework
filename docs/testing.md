@@ -175,7 +175,11 @@ Steps run with `ContinueOnFailure`: the import and its upgrade still run when a 
 
 - `kdmSource` takes a raw data.json `https` URL or a `rancher/kontainer-driver-metadata` PR URL, which is pinned to the PR head commit.
 - `INSTALL_VERSION` and `K8S_PREVIOUS_VERSION` must both be listed in that data.json for the product. This is checked before any infrastructure is created.
-- Downstream nodes are extra EC2 instances (10 with the default layouts) that use the cluster's AMI, instance type, subnet, security group and SSH key. With `-destroy true` they are terminated before the infrastructure is destroyed. An aborted run can leak them: they are tagged `<RESOURCE_NAME>-day1-*-distros-qa`.
+- Downstream nodes are extra EC2 instances (10 with the default layouts) that use the cluster's AMI, instance type, subnet, security group and SSH key. Each ID is written to the qainfra run's `extra-instances.txt` as soon as it's created. With `-destroy true`, cleanup happens in two places:
+  - the suite's AfterSuite terminates them in parallel and waits until each is gone, before the infrastructure is destroyed;
+  - the run's `destroy.sh` terminates whatever is still listed in `extra-instances.txt` before `tofu destroy`. The Jenkinsfile's `finally` step always runs `destroy.sh`, so this covers aborted builds, killed or timed-out test processes, and crashed containers.
+
+  An instance that can't be terminated fails `destroy.sh` after `tofu destroy` has still run, so the build fails and the run's state is kept for a retry (`FORCE=1 sh destroy.sh`). With `-destroy false`, nothing is terminated, and the instance IDs are logged and listed in `rancher-access.txt`. Every suite that creates nodes through the AWS SDK gets this, including cluster restore and node replacement. The nodes are named `<RESOURCE_NAME>-day1-*-distros-qa`.
 - Needs Chromium or Chrome and a connected environment, because Rancher downloads data.json and the nodes download install scripts. Air-gap is not supported.
 - Only `scripts/Dockerfile.rancherday1` (`Dockerfile.jenkins` plus Chromium) installs Chromium, so other jobs keep their image size. Jenkins jobs select it with the `DOCKERFILE=scripts/Dockerfile.rancherday1` job parameter; the Jenkinsfile is unchanged, and `scripts/build.sh` accepts only the two ENTRYPOINT-less Jenkins images (`Dockerfile.jenkins`, the default, and `Dockerfile.rancherday1`).
 - Jenkins: set `TIMEOUT` to at least `240m`, and keep `RESOURCE_NAME` to 9 characters or fewer, because qainfra caps the hostname prefix built from it.

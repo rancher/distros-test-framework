@@ -25,7 +25,9 @@ const (
 	runIDMaxLen      = 60
 	runManifestName  = "run.json"
 	runDestroyScript = "destroy.sh"
-	manifestVersion  = 1
+	// runExtraInstances lists EC2 instances suites create outside tofu (one ID per line).
+	runExtraInstances = "extra-instances.txt"
+	manifestVersion   = 1
 
 	runStatusCreated       = "created"
 	runStatusApplying      = "applying"
@@ -131,6 +133,8 @@ func manifestPath(dir string) string { return filepath.Join(dir, runManifestName
 
 func destroyScriptPath(dir string) string { return filepath.Join(dir, runDestroyScript) }
 
+func extraInstancesPath(dir string) string { return filepath.Join(dir, runExtraInstances) }
+
 func writeManifest(dir string, m *runManifest) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create run dir %s: %w", dir, err)
@@ -204,6 +208,7 @@ func writeDestroyScript(dir string, m *runManifest) error {
 	b.WriteString("if [ \"${FORCE:-0}\" != \"1\" ] && ! grep -q '\"destroy_policy\": true' \"$MANIFEST\"; then\n")
 	b.WriteString("  echo \"run " + m.RunID + " was kept on purpose (destroy=false); ")
 	b.WriteString("rerun with FORCE=1 to remove\"; exit 0\nfi\n")
+	b.WriteString(extraInstancesCleanup)
 	b.WriteString("cd " + shellQuote(m.TofuDir) + "\n")
 	b.WriteString("tofu workspace select " + shellQuote(m.Workspace) + "\n")
 	b.WriteString("tofu destroy -auto-approve")
@@ -211,6 +216,9 @@ func writeDestroyScript(dir string, m *runManifest) error {
 		b.WriteString(" " + shellQuote(a))
 	}
 	b.WriteString("\n")
+	// A leaked extra instance must fail the cleanup, but only after tofu destroy has still run.
+	b.WriteString("if [ \"$EXTRA_FAILED\" != 0 ]; then echo \"run " + m.RunID +
+		": instances created outside tofu were not all terminated; see above\"; exit 1; fi\n")
 	b.WriteString("sed -i.bak 's/\"status\": \"[a-z_]*\"/\"status\": \"" + runStatusDestroyed + "\"/' \"$MANIFEST\"")
 	b.WriteString(" && rm -f \"$MANIFEST.bak\"\n")
 	b.WriteString("echo \"run " + m.RunID + " destroyed\"\n")
@@ -221,6 +229,33 @@ func writeDestroyScript(dir string, m *runManifest) error {
 
 	return nil
 }
+
+// extraInstancesCleanup terminates the instances listed in extra-instances.txt (created outside
+// tofu), treating already-deleted ones as done; failures are reported after tofu destroy.
+const extraInstancesCleanup = `EXTRA="$RUN_DIR/` + runExtraInstances + `"
+EXTRA_FAILED=0
+set --
+if [ -n "${AWS_REGION:-}" ]; then set -- --region "$AWS_REGION"; fi
+if [ -s "$EXTRA" ]; then
+  grep -E '^i-[0-9a-f]+$' "$EXTRA" | sort -u > "$EXTRA.ids" || true
+  # Read from a file, not a pipe: a piped loop runs in a subshell and would lose EXTRA_FAILED.
+  while read -r id; do
+    if out=$(aws ec2 terminate-instances "$@" --instance-ids "$id" 2>&1); then
+      if aws ec2 wait instance-terminated "$@" --instance-ids "$id"; then
+        echo "terminated $id (created outside tofu)"
+      else
+        echo "instance $id did not reach terminated"; EXTRA_FAILED=1
+      fi
+    else
+      case "$out" in
+        *InvalidInstanceID.NotFound*) echo "instance $id already gone" ;;
+        *) echo "terminate $id failed: $out"; EXTRA_FAILED=1 ;;
+      esac
+    fi
+  done < "$EXTRA.ids"
+  rm -f "$EXTRA.ids"
+fi
+`
 
 // shellQuote single-quotes a value for POSIX sh.
 func shellQuote(s string) string {

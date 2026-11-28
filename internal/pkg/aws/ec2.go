@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -148,7 +149,7 @@ func (c Client) CreateInstances(names ...string) (externalIPs, privateIPs, ids [
 
 	// Track before the rollback: if its termination call fails, the end-of-suite
 	// cleanup can still retry these exact IDs (TerminateInstances is idempotent).
-	trackInstances(nodeIds...)
+	c.track(nodeIds...)
 
 	if rollbackErr := c.rollbackOnCreateErr(errChan, nodeIds); rollbackErr != nil {
 		return nil, nil, nil, rollbackErr
@@ -190,6 +191,63 @@ func trackInstances(ids ...string) {
 	trackedMu.Lock()
 	defer trackedMu.Unlock()
 	trackedInstanceIDs = append(trackedInstanceIDs, ids...)
+}
+
+// track remembers ids for the suite's own cleanup and records them for the run's destroy.sh.
+func (c Client) track(ids ...string) {
+	trackInstances(ids...)
+	c.recordInstances(ids...)
+}
+
+// recordInstances appends ids to the run's tracked-instances file, which destroy.sh reads when
+// the test process dies before its own cleanup. A write failure only loses that safety net.
+func (c Client) recordInstances(ids ...string) {
+	path := c.infra.Aws.TrackedInstancesFile
+	if path == "" || len(ids) == 0 {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err == nil {
+		_, err = f.WriteString(strings.Join(ids, "\n") + "\n")
+		if cerr := f.Close(); err == nil {
+			err = cerr
+		}
+	}
+	if err != nil {
+		resources.LogLevel("warn", "record instances %v in %s for destroy.sh: %v", ids, path, err)
+	}
+}
+
+// ForgetInstances drops terminated ids from the tracked-instances file, so destroy.sh skips them.
+func (c Client) ForgetInstances(ids ...string) error {
+	path := c.infra.Aws.TrackedInstancesFile
+	if path == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	gone := map[string]bool{}
+	for _, id := range ids {
+		gone[id] = true
+	}
+	var keep []string
+	for _, id := range strings.Fields(string(raw)) {
+		if !gone[id] {
+			keep = append(keep, id)
+		}
+	}
+	out := ""
+	if len(keep) > 0 {
+		out = strings.Join(keep, "\n") + "\n"
+	}
+
+	// The path is qainfra's own run-state file (driver.AwsConfig), never user input.
+	return os.WriteFile(path, []byte(out), 0o600) //nolint:gosec // G703: trusted run-state path
 }
 
 // TrackedInstanceIDs returns the instance IDs created outside Tofu this run.

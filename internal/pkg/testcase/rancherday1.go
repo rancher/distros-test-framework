@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rancher/distros-test-framework/internal/pkg/aws"
@@ -529,9 +530,42 @@ func (r *RancherDay1) Cleanup(destroy bool) {
 		resources.LogLevel("error", "no AWS client; downstream instances may leak: %v", ids)
 		return
 	}
-	if err := r.awsClient.DeleteInstances(ids...); err != nil {
-		resources.LogLevel("error", "terminate downstream instances %v: %v", ids, err)
+	r.terminateDownstream(ids)
+}
+
+// terminateDownstream terminates the custom and imported cluster nodes in parallel and waits until
+// each is gone; any it can't confirm stay in the run's tracked-instances file for destroy.sh.
+func (r *RancherDay1) terminateDownstream(ids []string) {
+	resources.LogLevel("info", "Terminating %d downstream EC2 instances created for the day-1 clusters: %s",
+		len(ids), strings.Join(ids, " "))
+	errs := make([]error, len(ids))
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			errs[i] = r.awsClient.TerminateInstanceByIDAndWait(id)
+		}(i, id)
 	}
+	wg.Wait()
+
+	var gone, left []string
+	for i, id := range ids {
+		if errs[i] != nil {
+			left = append(left, id)
+			resources.LogLevel("error", "downstream instance %s not confirmed terminated: %v", id, errs[i])
+		} else {
+			gone = append(gone, id)
+		}
+	}
+	if err := r.awsClient.ForgetInstances(gone...); err != nil {
+		resources.LogLevel("warn", "update tracked-instances file: %v", err)
+	}
+	if len(left) > 0 {
+		resources.LogLevel("error", "downstream instances left for destroy.sh to retry: %s", strings.Join(left, " "))
+		return
+	}
+	resources.LogLevel("info", "All %d downstream EC2 instances terminated", len(gone))
 }
 
 // writeAccessFile records the Rancher URL and admin login in a 0600 file; only its path is logged.
