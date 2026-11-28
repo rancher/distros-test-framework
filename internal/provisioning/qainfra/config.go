@@ -418,23 +418,27 @@ func buildClusterConfig(config *driver.InfraConfig) error {
 
 	airgap := config.InfraProvisioner.AirgapSetup
 	ipv6Only := networkEnv(config.Module) == envIPv6
-	var serverIPs, agentIPs []string
+	var serverIPs, agentIPs, winAgentIPs []string
 	for _, node := range nodes {
 		addr := node.address(airgap, ipv6Only)
-		if addr == "" {
+		switch {
+		case addr == "":
 			return fmt.Errorf("node %s has no usable address (airgap=%t ipv6only=%t)", node.name, airgap, ipv6Only)
-		}
-		if isServerRole(node.role) {
+		case node.os == "windows":
+			winAgentIPs = append(winAgentIPs, addr)
+		case isServerRole(node.role):
 			serverIPs = append(serverIPs, addr)
-		} else {
+		default:
 			agentIPs = append(agentIPs, addr)
 		}
 	}
 
 	config.Cluster.ServerIPs = serverIPs
 	config.Cluster.AgentIPs = agentIPs
+	config.Cluster.WinAgentIPs = winAgentIPs
 	config.Cluster.NumServers = len(serverIPs)
 	config.Cluster.NumAgents = len(agentIPs)
+	config.Cluster.NumWinAgents = len(winAgentIPs)
 	config.Cluster.Status = "cluster created"
 
 	if err := applyBastion(config, data); err != nil {
@@ -443,9 +447,11 @@ func buildClusterConfig(config *driver.InfraConfig) error {
 
 	applySplitRolesIfEnabled(config, nodes)
 
-	resources.LogLevel("info", "Built cluster config: %d servers, %d agents", len(serverIPs), len(agentIPs))
+	resources.LogLevel("info", "Built cluster config: %d servers, %d agents, %d windows agents",
+		len(serverIPs), len(agentIPs), len(winAgentIPs))
 	resources.LogLevel("debug", "Server IPs: %v", serverIPs)
 	resources.LogLevel("debug", "Agent IPs: %v", agentIPs)
+	resources.LogLevel("debug", "Windows Agent IPs: %v", winAgentIPs)
 
 	return nil
 }
