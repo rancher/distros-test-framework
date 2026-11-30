@@ -293,24 +293,51 @@ func RunCommandOnNodeWithStdin(cmd, ip string, stdin io.Reader) (string, error) 
 // RunCommandOnNodeContext runs cmd over SSH and closes the session when ctx ends. It returns
 // only after the remote run has finished, so nothing keeps running after the caller moves on.
 func RunCommandOnNodeContext(ctx context.Context, cmd, ip string) (string, error) {
+	stdout, _, err := runOnNodeContext(ctx, cmd, ip, nil)
+	if err != nil {
+		return "", err
+	}
+
+	return strings.TrimSpace(stdout), nil
+}
+
+// RunCommandOnNodeWithStdinContext streams stdin to cmd and ends the session when ctx ends. On failure
+// it also returns the stdout and stderr seen so far, so a hung script shows the step it stopped at.
+func RunCommandOnNodeWithStdinContext(ctx context.Context, cmd, ip string, stdin io.Reader) (string, error) {
+	stdout, stderr, err := runOnNodeContext(ctx, cmd, ip, stdin)
+	if err != nil {
+		return strings.TrimSpace(stdout + "\n" + stderr), err
+	}
+
+	return stdout, nil
+}
+
+func runOnNodeContext(ctx context.Context, cmd, ip string, stdin io.Reader) (stdout, stderr string, err error) {
 	if cmd == "" {
-		return "", ReturnLogError("cmd should not be empty")
+		return "", "", ReturnLogError("cmd should not be empty")
 	}
 
 	// A dedicated client, never the pooled one: closing it on cancel must not abort other callers.
 	conn, err := configureSSHContext(ctx, ip+":22")
 	if err != nil {
-		return "", fmt.Errorf("failed to connect to host %s: %w", ip, err)
+		return "", "", fmt.Errorf("failed to connect to host %s: %w", ip, err)
 	}
 	defer conn.Close()
 
+	return runOnConnContext(ctx, conn, cmd, ip, stdin)
+}
+
+func runOnConnContext(
+	ctx context.Context, conn *ssh.Client, cmd, ip string, stdin io.Reader,
+) (stdout, stderr string, err error) {
 	session, err := newSessionContext(ctx, conn)
 	if err != nil {
-		return "", fmt.Errorf("failed to create session: %w", err)
+		return "", "", fmt.Errorf("failed to create session: %w", err)
 	}
 	defer session.Close()
 
 	var stdoutBuf, stderrBuf bytes.Buffer
+	session.Stdin = stdin
 	session.Stdout = &stdoutBuf
 	session.Stderr = &stderrBuf
 
@@ -320,11 +347,11 @@ func RunCommandOnNodeContext(ctx context.Context, cmd, ip string) (string, error
 	select {
 	case runErr := <-done:
 		if runErr != nil {
-			return "", fmt.Errorf("command %s failed on %s: %w, stderr: %s",
+			return stdoutBuf.String(), stderrBuf.String(), fmt.Errorf("command %s failed on %s: %w, stderr: %s",
 				cmd, ip, runErr, strings.TrimSpace(stderrBuf.String()))
 		}
 
-		return strings.TrimSpace(stdoutBuf.String()), nil
+		return stdoutBuf.String(), stderrBuf.String(), nil
 	case <-ctx.Done():
 		_ = session.Signal(ssh.SIGKILL)
 		_ = session.Close()
@@ -332,7 +359,8 @@ func RunCommandOnNodeContext(ctx context.Context, cmd, ip string) (string, error
 		_ = conn.Close()
 		LogLevel("debug", "session on %s ended after cancel: %v", ip, <-done)
 
-		return "", fmt.Errorf("command %s canceled on %s: %w", cmd, ip, ctx.Err())
+		// Run has returned, so its output copies are finished and the buffers are safe to read.
+		return stdoutBuf.String(), stderrBuf.String(), fmt.Errorf("command %s canceled on %s: %w", cmd, ip, ctx.Err())
 	}
 }
 

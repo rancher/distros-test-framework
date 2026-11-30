@@ -191,6 +191,7 @@ func (r *RancherDay1) RebootHost() {
 	}, "15m", "20s").Should(Succeed(), "host nodes not Ready after the reboot")
 	waitDeployment("rancher", "15m")
 	waitRancherWebhook()
+	waitCattleDeployments("15m")
 	Eventually(func() error {
 		_, err := r.api.ChannelReleases(context.Background(), r.Product)
 		return err
@@ -267,9 +268,10 @@ func (r *RancherDay1) ProvisionCustom() {
 		resources.LogLevel("info", "Custom %s node %s (%s): public IP %s, private IP %s",
 			day1CustomCluster, names[i], strings.Join(roles, "+"), ips[i], privateIPs[i])
 		register := token.InsecureNodeCommand + " --" + strings.Join(roles, " --")
-		out, err := resources.RunCommandOnNodeWithStdin("sudo sh -s", ips[i], strings.NewReader(register+"\n"))
+		out, err := onNodeStdin(ips[i], register, registerTimeout)
 		logCommand("Register "+names[i]+" on "+ips[i], token.Redact(register), token.Redact(out), redactErr(token, err))
-		Expect(err).NotTo(HaveOccurred(), "register %v node %s to %s", roles, ips[i], day1CustomCluster)
+		Expect(err).NotTo(HaveOccurred(), "register %v node %s to %s; installer output so far:\n%s",
+			roles, ips[i], day1CustomCluster, tailLines(token.Redact(strings.TrimSpace(out)), 15))
 		// etcd-only and worker-only nodes run no apiserver, so check the cluster from a control-plane node.
 		if r.customKubectlIP == "" && rancher.CountRole([][]string{roles}, "controlplane") == 1 {
 			r.customKubectlIP = ips[i]
@@ -377,10 +379,10 @@ func (r *RancherDay1) ImportStandalone() {
 	attempt := 0
 	Eventually(func() error {
 		attempt++
-		out, runErr := resources.RunCommandOnNodeWithStdin("sudo sh -s", r.importKubectlIP, strings.NewReader(cmd+"\n"))
+		out, runErr := onNodeStdin(r.importKubectlIP, cmd, 3*time.Minute)
 		if runErr != nil {
-			resources.LogLevel("warn", "Import attempt %d on %s failed: %s", attempt, r.importKubectlIP,
-				token.Redact(runErr.Error()))
+			resources.LogLevel("warn", "Import attempt %d on %s failed: %s\n%s", attempt, r.importKubectlIP,
+				token.Redact(runErr.Error()), token.Redact(out))
 
 			return errors.New(token.Redact(runErr.Error()))
 		}
@@ -598,6 +600,7 @@ func (r *RancherDay1) CollectDebug(spec, failure string) {
 		"cattle-system-pods.txt":     {"get", "pods", "-n", "cattle-system", "-o", "wide"},
 		"machines.yaml":              {"get", "machines.cluster.x-k8s.io", "-n", rancher.FleetNamespace, "-o", "yaml"},
 		"local-nodes.txt":            {"get", "nodes", "-o", "wide"},
+		"local-pods.txt":             {"get", "pods", "-A", "-o", "wide"},
 		"rancher-webhook.log":        {"logs", "-n", "cattle-system", "-l", "app=rancher-webhook", "--tail=300", "--prefix"},
 		"settings.txt": {
 			"get", "settings.management.cattle.io", "server-url", "server-version", "rke-metadata-config",
@@ -1087,6 +1090,17 @@ func onNode(ip, cmd string, timeout time.Duration) (string, error) {
 	return resources.RunCommandOnNodeContext(ctx, cmd, ip)
 }
 
+// registerTimeout bounds system-agent-install.sh, whose retry loops otherwise wait for Rancher for hours.
+const registerTimeout = 15 * time.Minute
+
+// onNodeStdin feeds script to "sudo sh -s"; on failure the output so far comes back with the error.
+func onNodeStdin(ip, script string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	return resources.RunCommandOnNodeWithStdinContext(ctx, "sudo sh -s", ip, strings.NewReader(script+"\n"))
+}
+
 // rancherKubectl runs kubectl against the Rancher local cluster without logging arguments or output.
 func rancherKubectl(args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -1102,7 +1116,7 @@ func rancherKubectl(args ...string) (string, error) {
 // Callers pass commands and output with every secret already redacted.
 func logCommand(where, cmd, out string, err error) {
 	if err != nil {
-		resources.LogLevel("warn", "%s: $ %s\nfailed: %v", where, cmd, err)
+		resources.LogLevel("warn", "%s: $ %s\nfailed: %v\n%s", where, cmd, err, tailLines(strings.TrimSpace(out), 40))
 		return
 	}
 	resources.LogLevel("info", "%s: $ %s\n%s", where, cmd, tailLines(strings.TrimSpace(out), 40))
@@ -1145,6 +1159,34 @@ func waitDeployment(name, timeout string) {
 		g.Expect(webhookRolledOut(out)).To(BeTrue(), "%s rollout %q", name, out)
 	}, timeout, "10s").Should(Succeed(), "%s never became ready", name)
 	resources.LogLevel("info", "%s is ready", name)
+}
+
+// waitCattleDeployments waits for every cattle-* deployment (CAPI, fleet, ...), since custom
+// node registration stalls while any of Rancher's provisioning controllers is still down.
+func waitCattleDeployments(timeout string) {
+	var last string
+	Eventually(func(g Gomega) {
+		out, err := rancherKubectl("get", "deployments", "-A", "-o", "jsonpath={range .items[*]}"+
+			"{.metadata.namespace}/{.metadata.name}={.status.readyReplicas}/{.spec.replicas}{\"\\n\"}{end}")
+		g.Expect(err).NotTo(HaveOccurred())
+		pending := unreadyCattleDeployments(out)
+		logChange(&last, "Waiting for cattle deployments", strings.Join(pending, " "))
+		g.Expect(pending).To(BeEmpty())
+	}, timeout, "15s").Should(Succeed(), "rancher deployments not ready")
+}
+
+// unreadyCattleDeployments returns the "ns/name=ready/replicas" lines of cattle-* deployments not fully ready.
+func unreadyCattleDeployments(out string) []string {
+	var pending []string
+	for _, line := range strings.Fields(out) {
+		ref, counts, _ := strings.Cut(line, "=")
+		ready, replicas, _ := strings.Cut(counts, "/")
+		if strings.HasPrefix(ref, "cattle-") && replicas != "0" && ready != replicas {
+			pending = append(pending, line)
+		}
+	}
+
+	return pending
 }
 
 // webhookRolledOut parses "observedGen/gen updated/ready/replicas" and reports a finished rollout.

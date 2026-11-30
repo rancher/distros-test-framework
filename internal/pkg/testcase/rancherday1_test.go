@@ -1,6 +1,7 @@
 package testcase
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -77,5 +78,20 @@ func TestStopTryingEndsWaitAtOnce(t *testing.T) {
 	}, "20m", "20s").Should(gomega.Succeed())
 	if elapsed := time.Since(start); elapsed > 5*time.Second || !strings.Contains(msg, "Failed") {
 		t.Fatalf("StopTrying took %s, message %q", elapsed, msg)
+	}
+}
+
+func TestUnreadyCattleDeployments(t *testing.T) {
+	out := "cattle-system/rancher=3/3\n" +
+		"cattle-provisioning-capi-system/capi-controller-manager=/1\n" + // no pod ready yet
+		"cattle-fleet-system/fleet-controller=1/2\n" +
+		"cattle-system/scaled-down=/0\n" +
+		"kube-system/coredns=0/2\n" // not a Rancher deployment
+	got := unreadyCattleDeployments(out)
+	want := []string{
+		"cattle-provisioning-capi-system/capi-controller-manager=/1", "cattle-fleet-system/fleet-controller=1/2",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("unreadyCattleDeployments = %q, want %q", got, want)
 	}
 }
