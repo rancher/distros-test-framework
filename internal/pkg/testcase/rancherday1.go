@@ -48,8 +48,10 @@ type RancherDay1Config struct {
 	ImportNodes     [][]string // roles per imported cluster node; servers first
 	// RunProvision and RunImport select the provision+snapshot/restore and import+upgrade workflows.
 	RunProvision, RunImport bool
-	ProvisionCNI            string // rke2 cni the custom cluster must run, resolved against KDM
-	ImportCNI               string // rke2 cni the standalone cluster must run, resolved against KDM
+	// RunReboot selects the host cluster reboot check.
+	RunReboot    bool
+	ProvisionCNI string // rke2 cni the custom cluster must run, resolved against KDM
+	ImportCNI    string // rke2 cni the standalone cluster must run, resolved against KDM
 	// ImportServerFlags and ImportWorkerFlags are extra config.yaml settings for the rke2 standalone nodes.
 	ImportServerFlags, ImportWorkerFlags map[string]any
 	ImportOptionalFiles                  []rancher.OptionalFile // fetched on standalone servers before rke2 starts
@@ -147,6 +149,9 @@ func (r *RancherDay1) ConnectRancher() {
 // RebootHost reboots every host cluster node at once and checks Rancher comes back: the nodes
 // boot again, become Ready, Rancher and its webhook roll out and the API answers.
 func (r *RancherDay1) RebootHost() {
+	if !r.RunReboot {
+		Skip("host reboot not selected (runReboot=false)")
+	}
 	r.requireAPI()
 	ips := append(append([]string{}, r.cluster.ServerIPs...), r.cluster.AgentIPs...)
 	boots := make(map[string]string, len(ips))

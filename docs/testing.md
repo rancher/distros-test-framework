@@ -263,6 +263,7 @@ Every suite flag can also be set in `config/.env`; a flag given on the command l
 | `DESTROY` | `-destroy` | keep or tear down all infrastructure |
 | `RANCHER_FORCE_PASSWORD_CHANGE` | `-rancherForcePasswordChange` | default `true`; see below |
 | `RUN_PROVISION`, `RUN_IMPORT` | `-runProvision`, `-runImport` | default `true`; select the provision+snapshot/restore and import+upgrade workflows. A deselected workflow's specs skip, and its inputs aren't required (`K8S_PREVIOUS_VERSION` is needed only with `RUN_IMPORT=true`) |
+| `RUN_REBOOT` | `-runReboot` | default `true`; reboots every host cluster node after Rancher is deployed and checks the nodes, Rancher and its webhook come back. `false` skips the step; Qase install case 171 (rc) / 281 (postrelease) includes it, so that case is then not reported |
 | `QASE_CASE_SET` | `-qaseCaseSet` | `rc` (default) or `postrelease`; which Qase cases `REPORT_TO_QASE=true` reports |
 
 With `DESTROY=false` the run leaves Rancher up for manual checks. It revokes its own API token, sets the admin account to "must change password", and writes `artifacts/rancherday1/rancher-access.txt` (mode 0600). That file holds the Rancher URL, the admin login and the kept downstream EC2 instance IDs; logs show only its path. Your first UI login with that password makes you choose a new one. Leave the chart's `bootstrapPassword` unset to get a random admin password.

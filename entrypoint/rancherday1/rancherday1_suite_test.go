@@ -43,6 +43,7 @@ var (
 	importFiles     string
 	runProvision    bool
 	runImport       bool
+	runReboot       bool
 	qaseCaseSet     string
 )
 
@@ -63,6 +64,7 @@ var envFlags = map[string]string{
 	"provisionCni":               "PROVISION_CNI",
 	"runProvision":               "RUN_PROVISION",
 	"runImport":                  "RUN_IMPORT",
+	"runReboot":                  "RUN_REBOOT",
 	"qaseCaseSet":                "QASE_CASE_SET",
 	"importCni":                  "IMPORT_CNI",
 	"importServerFlags":          "IMPORT_SERVER_FLAGS",
@@ -97,6 +99,7 @@ func TestMain(m *testing.M) {
 		"rke2 only: space-separated dest,url[,sha256] files fetched on standalone servers before rke2 starts")
 	flag.BoolVar(&runProvision, "runProvision", true, "run the custom cluster provision+snapshot/restore workflow")
 	flag.BoolVar(&runImport, "runImport", true, "run the standalone cluster import+upgrade workflow")
+	flag.BoolVar(&runReboot, "runReboot", true, "reboot the host cluster nodes and check Rancher comes back")
 	flag.StringVar(&qaseCaseSet, "qaseCaseSet", "rc",
 		"Qase cases to report with REPORT_TO_QASE=true: rc (169,171,173,176,195) or postrelease (216,281)")
 	flag.Parse()
@@ -124,14 +127,14 @@ func TestMain(m *testing.M) {
 	day1Cfg := testcase.RancherDay1Config{
 		Product: cfg.Product, Version: version,
 		PreviousVersion: previousVersion, ResourceName: cfg.ResourceName, ForcePasswordChange: forceReset,
-		RunProvision: runProvision, RunImport: runImport,
+		RunProvision: runProvision, RunImport: runImport, RunReboot: runReboot,
 	}
 	if _, ok := qaseCaseSets[qaseCaseSet]; !ok {
 		resources.LogLevel("error", "qaseCaseSet must be rc or postrelease, got %q\n", qaseCaseSet)
 		os.Exit(1)
 	}
-	resources.LogLevel("info", "Workflows: provision+snapshot/restore=%t, import+upgrade=%t; Qase case set %s",
-		runProvision, runImport, qaseCaseSet)
+	resources.LogLevel("info", "Workflows: provision+snapshot/restore=%t, import+upgrade=%t, host reboot=%t; "+
+		"Qase case set %s", runProvision, runImport, runReboot, qaseCaseSet)
 	day1Cfg.ProvisionNodes, day1Cfg.ImportNodes = parseLayouts()
 	validateNodeOptions(&day1Cfg)
 	validateDay1(&day1Cfg)
@@ -333,6 +336,9 @@ func reportedCases() qase.CaseSpecs {
 	}
 	if !runImport {
 		off = append(off, specImport, specImportDropdown, specUpgrade)
+	}
+	if !runReboot {
+		off = append(off, specReboot)
 	}
 
 	return qaseCaseSets[qaseCaseSet].Without(off...)
