@@ -43,3 +43,14 @@ func TestCaseResults(t *testing.T) {
 		t.Errorf("case 169 must carry the failure and the summed time: %v, %v", got.comment.Get(), got.time.Get())
 	}
 }
+
+func TestCaseSpecsWithout(t *testing.T) {
+	cases := CaseSpecs{171: {"deploy", "reboot"}, 169: {"provision"}, 216: {"load", "provision", "snapshot"}}
+	got := cases.Without("provision", "import")
+	if len(got) != 1 || got[171] == nil {
+		t.Fatalf("Without = %v, want only case 171", got)
+	}
+	if len(cases.Without()) != 3 || len(cases) != 3 {
+		t.Fatal("Without must keep every case when nothing is dropped and leave the original alone")
+	}
+}

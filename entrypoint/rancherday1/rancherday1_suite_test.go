@@ -41,6 +41,9 @@ var (
 	importServer    string
 	importWorker    string
 	importFiles     string
+	runProvision    bool
+	runImport       bool
+	qaseCaseSet     string
 )
 
 // envFlags maps suite flags to config/.env variables used when the flag is not on the command line.
@@ -58,6 +61,9 @@ var envFlags = map[string]string{
 	"importNodes":                "IMPORT_NODES",
 	"rancherForcePasswordChange": "RANCHER_FORCE_PASSWORD_CHANGE",
 	"provisionCni":               "PROVISION_CNI",
+	"runProvision":               "RUN_PROVISION",
+	"runImport":                  "RUN_IMPORT",
+	"qaseCaseSet":                "QASE_CASE_SET",
 	"importCni":                  "IMPORT_CNI",
 	"importServerFlags":          "IMPORT_SERVER_FLAGS",
 	"importWorkerFlags":          "IMPORT_WORKER_FLAGS",
@@ -89,6 +95,10 @@ func TestMain(m *testing.M) {
 	flag.StringVar(&importWorker, "importWorkerFlags", "", "rke2 only: standalone agent config.yaml lines")
 	flag.StringVar(&importFiles, "importOptionalFiles", "",
 		"rke2 only: space-separated dest,url[,sha256] files fetched on standalone servers before rke2 starts")
+	flag.BoolVar(&runProvision, "runProvision", true, "run the custom cluster provision+snapshot/restore workflow")
+	flag.BoolVar(&runImport, "runImport", true, "run the standalone cluster import+upgrade workflow")
+	flag.StringVar(&qaseCaseSet, "qaseCaseSet", "rc",
+		"Qase cases to report with REPORT_TO_QASE=true: rc (169,171,173,176,195) or postrelease (216,281)")
 	flag.Parse()
 
 	cfg, err = config.AddEnv()
@@ -114,7 +124,14 @@ func TestMain(m *testing.M) {
 	day1Cfg := testcase.RancherDay1Config{
 		Product: cfg.Product, Version: version,
 		PreviousVersion: previousVersion, ResourceName: cfg.ResourceName, ForcePasswordChange: forceReset,
+		RunProvision: runProvision, RunImport: runImport,
 	}
+	if _, ok := qaseCaseSets[qaseCaseSet]; !ok {
+		resources.LogLevel("error", "qaseCaseSet must be rc or postrelease, got %q\n", qaseCaseSet)
+		os.Exit(1)
+	}
+	resources.LogLevel("info", "Workflows: provision+snapshot/restore=%t, import+upgrade=%t; Qase case set %s",
+		runProvision, runImport, qaseCaseSet)
 	day1Cfg.ProvisionNodes, day1Cfg.ImportNodes = parseLayouts()
 	validateNodeOptions(&day1Cfg)
 	validateDay1(&day1Cfg)
@@ -202,18 +219,27 @@ func validateNodeOptions(cfg *testcase.RancherDay1Config) {
 // validateDay1 checks the versions against data.json, sets cfg.DataURL and resolves the rke2 CNIs.
 func validateDay1(cfg *testcase.RancherDay1Config) {
 	product := cfg.Product
-	if kdmSource == "" || version == "" || previousVersion == "" {
-		resources.LogLevel("error", "kdmSource, INSTALL_VERSION and k8sPreviousVersion are required\n")
+	if kdmSource == "" || version == "" {
+		resources.LogLevel("error", "kdmSource and INSTALL_VERSION are required\n")
 		os.Exit(1)
 	}
-	for _, v := range []string{version, previousVersion} {
+	versions := []string{version}
+	if cfg.RunImport {
+		// Only the import+upgrade workflow starts a cluster on the previous release.
+		if previousVersion == "" {
+			resources.LogLevel("error", "k8sPreviousVersion is required when runImport=true\n")
+			os.Exit(1)
+		}
+		versions = append(versions, previousVersion)
+	}
+	for _, v := range versions {
 		if verr := rancher.ValidateVersion(product, v); verr != nil {
 			resources.LogLevel("error", "%v\n", verr)
 			os.Exit(1)
 		}
 	}
 	// The imported cluster is upgraded to the RC, so a newer or equal start would be a downgrade.
-	if strings.Contains(previousVersion, "-rc") || !rancher.OlderRelease(previousVersion, version) {
+	if cfg.RunImport && (strings.Contains(previousVersion, "-rc") || !rancher.OlderRelease(previousVersion, version)) {
 		resources.LogLevel("error", "k8sPreviousVersion %s must be a released version older than INSTALL_VERSION %s\n",
 			previousVersion, version)
 		os.Exit(1)
@@ -236,7 +262,7 @@ func validateDay1(cfg *testcase.RancherDay1Config) {
 		os.Exit(1)
 	}
 	rels := map[string]rancher.Release{}
-	for _, v := range []string{version, previousVersion} {
+	for _, v := range versions {
 		rel, ok := rancher.FindRelease(releases, v)
 		if !ok {
 			resources.LogLevel("error", "%s is not in %s\n", v, dataURL)
@@ -252,38 +278,64 @@ func validateDay1(cfg *testcase.RancherDay1Config) {
 	}
 }
 
-// resolveCNIs picks the CNI each rke2 cluster must run. An empty provisionCni takes KDM's default,
-// which the dashboard preselects; the standalone cluster defaults to rke2's own default, canal.
+// resolveCNIs picks the CNI each selected rke2 workflow's cluster must run. An empty provisionCni takes
+// KDM's default, which the dashboard preselects; the standalone cluster defaults to rke2's own, canal.
 func resolveCNIs(cfg *testcase.RancherDay1Config, current, previous rancher.Release) {
 	var err error
-	if cfg.ProvisionCNI, err = rancher.ResolveCNI(&current, provisionCNI, current.ServerArgs.CNI.Default); err != nil {
-		resources.LogLevel("error", "provisionCni: %v\n", err)
-		os.Exit(1)
+	if cfg.RunProvision {
+		cfg.ProvisionCNI, err = rancher.ResolveCNI(&current, provisionCNI, current.ServerArgs.CNI.Default)
+		if err != nil {
+			resources.LogLevel("error", "provisionCni: %v\n", err)
+			os.Exit(1)
+		}
 	}
-	importChoice := importCNI
-	if importChoice == "" {
-		importChoice = rancher.FlagsCNI(cfg.ImportServerFlags)
-	}
-	if cfg.ImportCNI, err = rancher.ResolveCNI(&previous, importChoice, "canal"); err != nil {
-		resources.LogLevel("error", "importCni: %v\n", err)
-		os.Exit(1)
+	if cfg.RunImport {
+		importChoice := importCNI
+		if importChoice == "" {
+			importChoice = rancher.FlagsCNI(cfg.ImportServerFlags)
+		}
+		if cfg.ImportCNI, err = rancher.ResolveCNI(&previous, importChoice, "canal"); err != nil {
+			resources.LogLevel("error", "importCni: %v\n", err)
+			os.Exit(1)
+		}
 	}
 	resources.LogLevel("debug", "Provision cluster cni %q (KDM default %q); standalone cluster cni %q",
 		cfg.ProvisionCNI, current.ServerArgs.CNI.Default, cfg.ImportCNI)
 }
 
-// qaseCases maps each Qase case to its specs; a case passes only when all of them pass.
-var qaseCases = qase.CaseSpecs{
-	// 171 Install on a Cluster: host cluster, cert-manager and Rancher, then a host reboot.
-	171: {specStartUp, specNodes, specPods, specCertManager, specRancher, specConnect, specReboot},
-	// 195 KDM PR against the Rancher line's branch.
-	195: {specKDMSource, specLoadKDM},
-	// 169 provision a custom cluster.
-	169: {specCreateDropdown, specProvision},
-	// 176 etcd snapshot and restore.
-	176: {specSnapshot, specRestore},
-	// 173 import a cluster and upgrade it through Rancher.
-	173: {specImport, specImportDropdown, specUpgrade},
+// qaseCaseSets maps each Qase case to its specs, per job kind; a case passes only when all of them pass.
+var qaseCaseSets = map[string]qase.CaseSpecs{
+	"rc": {
+		// 171 Install on a Cluster: host cluster, cert-manager and Rancher, then a host reboot.
+		171: {specStartUp, specNodes, specPods, specCertManager, specRancher, specConnect, specReboot},
+		// 195 KDM PR against the Rancher line's branch.
+		195: {specKDMSource, specLoadKDM},
+		// 169 provision a custom cluster.
+		169: {specCreateDropdown, specProvision},
+		// 176 etcd snapshot and restore.
+		176: {specSnapshot, specRestore},
+		// 173 import a cluster and upgrade it through Rancher.
+		173: {specImport, specImportDropdown, specUpgrade},
+	},
+	"postrelease": {
+		// 281 install Rancher on the released version's cluster, then a host reboot.
+		281: {specStartUp, specNodes, specPods, specCertManager, specRancher, specConnect, specReboot},
+		// 216 provision a custom cluster on the released version, then etcd snapshot and restore.
+		216: {specLoadKDM, specCreateDropdown, specProvision, specSnapshot, specRestore},
+	},
+}
+
+// reportedCases is the selected case set minus the cases of deselected workflows, which never ran.
+func reportedCases() qase.CaseSpecs {
+	var off []string
+	if !runProvision {
+		off = append(off, specCreateDropdown, specProvision, specSnapshot, specRestore)
+	}
+	if !runImport {
+		off = append(off, specImport, specImportDropdown, specUpgrade)
+	}
+
+	return qaseCaseSets[qaseCaseSet].Without(off...)
 }
 
 // One suite covers several Qase cases, so results go per case instead of to QASE_TEST_CASE_ID.
@@ -294,7 +346,7 @@ var _ = ReportAfterSuite("Rancher Day-1 Operations Test Suite", func(report Repo
 	}
 	client, qerr := qase.AddQase()
 	if qerr == nil {
-		qerr = client.SpecReportCaseResults(client.Ctx, cluster, &report, qaseCases, reportSummary)
+		qerr = client.SpecReportCaseResults(client.Ctx, cluster, &report, reportedCases(), reportSummary)
 	}
 	if qerr != nil {
 		resources.LogLevel("error", "report rancherday1 results to Qase: %v", qerr)

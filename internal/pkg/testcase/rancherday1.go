@@ -46,8 +46,10 @@ type RancherDay1Config struct {
 	ResourceName    string
 	ProvisionNodes  [][]string // roles per custom cluster node, from rancher.ParseLayout
 	ImportNodes     [][]string // roles per imported cluster node; servers first
-	ProvisionCNI    string     // rke2 cni the custom cluster must run, resolved against KDM
-	ImportCNI       string     // rke2 cni the standalone cluster must run, resolved against KDM
+	// RunProvision and RunImport select the provision+snapshot/restore and import+upgrade workflows.
+	RunProvision, RunImport bool
+	ProvisionCNI            string // rke2 cni the custom cluster must run, resolved against KDM
+	ImportCNI               string // rke2 cni the standalone cluster must run, resolved against KDM
 	// ImportServerFlags and ImportWorkerFlags are extra config.yaml settings for the rke2 standalone nodes.
 	ImportServerFlags, ImportWorkerFlags map[string]any
 	ImportOptionalFiles                  []rancher.OptionalFile // fetched on standalone servers before rke2 starts
@@ -235,7 +237,7 @@ func (r *RancherDay1) CheckKDMSource() {
 // CheckCreateDropdown screenshots the create-cluster version dropdown and checks the version under test is listed;
 // on rke2 it does the same for the Container Network dropdown and the provision CNI.
 func (r *RancherDay1) CheckCreateDropdown() {
-	r.requireAPI()
+	r.requireProvisionRun()
 	createPath := clusterListPath + "/create?type=custom#basic"
 	r.checkDropdown(createPath, provisionSelect, "create", r.Version)
 	if r.Product == "rke2" {
@@ -245,7 +247,7 @@ func (r *RancherDay1) CheckCreateDropdown() {
 
 // ProvisionCustom creates a custom cluster on the version under test and registers the ProvisionNodes layout.
 func (r *RancherDay1) ProvisionCustom() {
-	r.requireAPI()
+	r.requireProvisionRun()
 	resources.LogLevel("debug", "Provision cluster cni %q", r.ProvisionCNI)
 	id := createRancherCluster(day1CustomCluster, r.Version, r.ProvisionCNI)
 	token := r.registrationToken(id, "node command",
@@ -333,7 +335,7 @@ func (r *RancherDay1) RestoreCustom() {
 
 // ImportStandalone installs the previous release on the ImportNodes layout and imports it into Rancher.
 func (r *RancherDay1) ImportStandalone() {
-	r.requireAPI()
+	r.requireImportRun()
 	names, kinds := make([]string, len(r.ImportNodes)), make([]string, len(r.ImportNodes))
 	for i, roles := range r.ImportNodes {
 		kinds[i] = "agent"
@@ -782,15 +784,31 @@ func (r *RancherDay1) requireAPI() {
 	}
 }
 
-func (r *RancherDay1) requireCustom() {
+// requireProvisionRun skips the provision+snapshot/restore workflow when the run deselected it.
+func (r *RancherDay1) requireProvisionRun() {
+	if !r.RunProvision {
+		Skip("provision+snapshot/restore workflow not selected (runProvision=false)")
+	}
 	r.requireAPI()
+}
+
+// requireImportRun skips the import+upgrade workflow when the run deselected it.
+func (r *RancherDay1) requireImportRun() {
+	if !r.RunImport {
+		Skip("import+upgrade workflow not selected (runImport=false)")
+	}
+	r.requireAPI()
+}
+
+func (r *RancherDay1) requireCustom() {
+	r.requireProvisionRun()
 	if !r.customReady {
 		Skip("custom cluster was not provisioned")
 	}
 }
 
 func (r *RancherDay1) requireImport() {
-	r.requireAPI()
+	r.requireImportRun()
 	if r.importID == "" {
 		Skip("standalone cluster was not imported")
 	}

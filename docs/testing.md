@@ -235,6 +235,15 @@ Qase: with `REPORT_TO_QASE=true` and `QASE_RUN_ID`, the suite reports one result
 | 176 | etcd snapshot, restore |
 | 173 | import, imported edit dropdown, upgrade |
 
+With `-qaseCaseSet postrelease` (the post-release jobs), only two cases are reported:
+
+| Case | Specs |
+|---|---|
+| 281 | host cluster build, node and pod checks, cert-manager, Rancher deploy and connect, host reboot |
+| 216 | KDM load, create dropdown, custom cluster provisioning, etcd snapshot and restore |
+
+A case that uses a deselected workflow's specs isn't reported, because it never ran.
+
 Credentials: the browser authenticates with an API session token set as an `httpOnly` cookie, so no password is typed or rendered. A screenshot is refused when the page shows the bootstrap password, the session token or a registration token. Registration and import commands are sent over SSH stdin, so their tokens never appear in logs or errors.
 
 Every suite flag can also be set in `config/.env`; a flag given on the command line wins. The host cluster is installed by qainfra, so its RC must be available in `INSTALL_CHANNEL`. Use `INSTALL_CHANNEL=testing` for RCs, because RC rpms (`INSTALL_METHOD=rpm`) exist only there.
@@ -253,6 +262,8 @@ Every suite flag can also be set in `config/.env`; a flag given on the command l
 | `IMPORT_SERVER_FLAGS`, `IMPORT_WORKER_FLAGS`, `IMPORT_OPTIONAL_FILES` | `-importServerFlags` … | rke2 standalone `config.yaml` lines and files, e.g. CIS hardening |
 | `DESTROY` | `-destroy` | keep or tear down all infrastructure |
 | `RANCHER_FORCE_PASSWORD_CHANGE` | `-rancherForcePasswordChange` | default `true`; see below |
+| `RUN_PROVISION`, `RUN_IMPORT` | `-runProvision`, `-runImport` | default `true`; select the provision+snapshot/restore and import+upgrade workflows. A deselected workflow's specs skip, and its inputs aren't required (`K8S_PREVIOUS_VERSION` is needed only with `RUN_IMPORT=true`) |
+| `QASE_CASE_SET` | `-qaseCaseSet` | `rc` (default) or `postrelease`; which Qase cases `REPORT_TO_QASE=true` reports |
 
 With `DESTROY=false` the run leaves Rancher up for manual checks. It revokes its own API token, sets the admin account to "must change password", and writes `artifacts/rancherday1/rancher-access.txt` (mode 0600). That file holds the Rancher URL, the admin login and the kept downstream EC2 instance IDs; logs show only its path. Your first UI login with that password makes you choose a new one. Leave the chart's `bootstrapPassword` unset to get a random admin password.
 

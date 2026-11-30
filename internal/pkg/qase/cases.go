@@ -18,6 +18,29 @@ const blockedStatus = "blocked"
 // CaseSpecs maps a Qase case ID to the leaf texts of the specs that together make up that case.
 type CaseSpecs map[int64][]string
 
+// Without returns the cases that use none of specs, e.g. dropping the cases of a deselected workflow.
+func (cs CaseSpecs) Without(specs ...string) CaseSpecs {
+	drop := make(map[string]bool, len(specs))
+	for _, s := range specs {
+		drop[s] = true
+	}
+	kept := CaseSpecs{}
+	for id, names := range cs {
+		keep := true
+		for _, n := range names {
+			if drop[n] {
+				keep = false
+				break
+			}
+		}
+		if keep {
+			kept[id] = names
+		}
+	}
+
+	return kept
+}
+
 // SpecReportCaseResults reports one result per case into QASE_RUN_ID, for suites that cover several cases.
 func (c Client) SpecReportCaseResults(
 	ctx context.Context, cluster *driver.Cluster, report *ginkgo.Report, cases CaseSpecs, reportSummary string,
