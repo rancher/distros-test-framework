@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/rancher/distros-test-framework/internal/pkg/assert"
 	"github.com/rancher/distros-test-framework/internal/pkg/k8s"
@@ -82,6 +83,13 @@ func applySucYamls() {
 
 	resources.LogLevel("debug", "Applying SUC CRD manifest from url: %s", sucCRDUrl)
 	applyErr = resources.ApplyWorkloadURL(sucCRDUrl)
+	if applyErr != nil {
+		// The controller registers the CRD at startup; a create racing it fails with AlreadyExists,
+		// and a second apply patches the existing object instead.
+		resources.LogLevel("warn", "retrying SUC CRD manifest from url after error: %v", applyErr)
+		time.Sleep(5 * time.Second)
+		applyErr = resources.ApplyWorkloadURL(sucCRDUrl)
+	}
 	if applyErr != nil {
 		resources.LogLevel("warn", "error applying SUC CRD manifest from url: %s error: %v", sucCRDUrl, applyErr)
 		resources.LogLevel("debug", "applying SUC CRD manifest from local file")
