@@ -21,6 +21,11 @@ func (*Provisioner) provisionInfrastructure(cfg *driver.InfraConfig) (*driver.Cl
 		return nil, fmt.Errorf("error loading qainfra cluster config: %w", err)
 	}
 
+	// Checked before any infrastructure exists: an impossible install would only fail in ansible.
+	if err := validateInstallMethod(infraCfg); err != nil {
+		return nil, err
+	}
+
 	pipeline := []ProvisioningStep{
 		setupDirectories,
 		writeRunManifest,
