@@ -153,6 +153,9 @@ func (r *RancherDay1) RebootHost() {
 		Skip("host reboot not selected (runReboot=false)")
 	}
 	r.requireAPI()
+	// A reboot during Rancher's own chart installs leaves rancher-turtles pending, and Rancher then
+	// never starts CAPI: nodes get "503 CAPI not ready yet" when registering.
+	waitRancherApps("before the host reboot", "20m")
 	ips := append(append([]string{}, r.cluster.ServerIPs...), r.cluster.AgentIPs...)
 	boots := make(map[string]string, len(ips))
 	for _, ip := range ips {
@@ -192,6 +195,7 @@ func (r *RancherDay1) RebootHost() {
 	waitDeployment("rancher", "15m")
 	waitRancherWebhook()
 	waitCattleDeployments("15m")
+	waitRancherApps("after the host reboot", "15m")
 	Eventually(func() error {
 		_, err := r.api.ChannelReleases(context.Background(), r.Product)
 		return err
@@ -601,7 +605,12 @@ func (r *RancherDay1) CollectDebug(spec, failure string) {
 		"machines.yaml":              {"get", "machines.cluster.x-k8s.io", "-n", rancher.FleetNamespace, "-o", "yaml"},
 		"local-nodes.txt":            {"get", "nodes", "-o", "wide"},
 		"local-pods.txt":             {"get", "pods", "-A", "-o", "wide"},
-		"rancher-webhook.log":        {"logs", "-n", "cattle-system", "-l", "app=rancher-webhook", "--tail=300", "--prefix"},
+		"apps.txt": {
+			"get", "apps.catalog.cattle.io", "-A", "-o",
+			"custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,STATE:.status.summary.state," +
+				"VERSION:.spec.chart.metadata.version",
+		},
+		"rancher-webhook.log": {"logs", "-n", "cattle-system", "-l", "app=rancher-webhook", "--tail=300", "--prefix"},
 		"settings.txt": {
 			"get", "settings.management.cattle.io", "server-url", "server-version", "rke-metadata-config",
 			"k3s-default-version", "rke2-default-version", "imported-cluster-version-management",
@@ -1173,6 +1182,71 @@ func waitCattleDeployments(timeout string) {
 		logChange(&last, "Waiting for cattle deployments", strings.Join(pending, " "))
 		g.Expect(pending).To(BeEmpty())
 	}, timeout, "15s").Should(Succeed(), "rancher deployments not ready")
+}
+
+// waitRancherApps waits until every catalog App is deployed and, when the turtles feature is on, the
+// rancher-turtles App runs the version Rancher expects; Rancher defers CAPI until then.
+func waitRancherApps(when, timeout string) {
+	var last string
+	Eventually(func(g Gomega) {
+		apps, err := rancherKubectl("get", "apps.catalog.cattle.io", "-A", "-o", "jsonpath={range .items[*]}"+
+			"{.metadata.namespace}/{.metadata.name}={.status.summary.state}@{.spec.chart.metadata.version}{\"\\n\"}{end}")
+		g.Expect(err).NotTo(HaveOccurred())
+		feature, err := rancherKubectl("get", "features.management.cattle.io", "turtles", "--ignore-not-found",
+			"-o", "jsonpath={.spec.value}/{.status.default}")
+		g.Expect(err).NotTo(HaveOccurred())
+		want, err := rancherKubectl("get", "settings.management.cattle.io", "rancher-turtles-version",
+			"--ignore-not-found", "-o", "jsonpath={.value}/{.default}")
+		g.Expect(err).NotTo(HaveOccurred())
+		pending := unsettledApps(apps, turtlesVersion(feature, want))
+		logChange(&last, "Waiting for Rancher's apps "+when, strings.Join(pending, " "))
+		g.Expect(pending).To(BeEmpty())
+	}, timeout, "15s").Should(Succeed(), "rancher apps not deployed %s", when)
+}
+
+// turtlesVersion returns the rancher-turtles version Rancher waits for, or "" when the feature is off.
+// Both inputs are "value/default" pairs; a set value wins over the default.
+func turtlesVersion(feature, setting string) string {
+	effective := func(pair string) string {
+		value, def, _ := strings.Cut(strings.TrimSpace(pair), "/")
+		if value != "" {
+			return value
+		}
+
+		return def
+	}
+	if effective(feature) != "true" {
+		return ""
+	}
+
+	return effective(setting)
+}
+
+// unsettledApps lists "ns/name=state@version" Apps that are not deployed, plus rancher-turtles
+// when wantTurtles is set and that App is missing or on another version.
+func unsettledApps(apps, wantTurtles string) []string {
+	var pending []string
+	turtles := "cattle-turtles-system/rancher-turtles"
+	turtlesOK := wantTurtles == ""
+	for _, line := range strings.Fields(apps) {
+		ref, rest, _ := strings.Cut(line, "=")
+		state, version, _ := strings.Cut(rest, "@")
+		if state != "deployed" {
+			pending = append(pending, line)
+			continue
+		}
+		if ref == turtles {
+			turtlesOK = version == wantTurtles
+			if !turtlesOK {
+				pending = append(pending, line+" (want "+wantTurtles+")")
+			}
+		}
+	}
+	if !turtlesOK && !strings.Contains(apps, turtles+"=") {
+		pending = append(pending, turtles+" missing (want "+wantTurtles+")")
+	}
+
+	return pending
 }
 
 // unreadyCattleDeployments returns the "ns/name=ready/replicas" lines of cattle-* deployments not fully ready.

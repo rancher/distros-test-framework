@@ -95,3 +95,47 @@ func TestUnreadyCattleDeployments(t *testing.T) {
 		t.Errorf("unreadyCattleDeployments = %q, want %q", got, want)
 	}
 }
+
+func TestTurtlesVersion(t *testing.T) {
+	for _, c := range []struct{ feature, setting, want string }{
+		{"/true", "/v0.26.0", "v0.26.0"},
+		{"true/false", "v0.27.0/v0.26.0", "v0.27.0"},
+		{"false/true", "/v0.26.0", ""},
+		{"", "", ""}, // older Rancher: no turtles feature
+	} {
+		if got := turtlesVersion(c.feature, c.setting); got != c.want {
+			t.Errorf("turtlesVersion(%q, %q) = %q, want %q", c.feature, c.setting, got, c.want)
+		}
+	}
+}
+
+func TestUnsettledApps(t *testing.T) {
+	apps := "cattle-system/rancher-webhook=deployed@108.0.0\n" +
+		"cattle-fleet-system/fleet=deployed@109.0.0\n"
+	for _, c := range []struct {
+		name, apps, want string
+		pending          []string
+	}{
+		{"all deployed, turtles off", apps, "", nil},
+		{"turtles missing", apps, "v0.26.0", []string{"cattle-turtles-system/rancher-turtles missing (want v0.26.0)"}},
+		{
+			"turtles pending after an interrupted install",
+			apps + "cattle-turtles-system/rancher-turtles=pending-install@v0.26.0\n", "v0.26.0",
+			[]string{"cattle-turtles-system/rancher-turtles=pending-install@v0.26.0"},
+		},
+		{
+			"turtles old version",
+			apps + "cattle-turtles-system/rancher-turtles=deployed@v0.25.0\n", "v0.26.0",
+			[]string{"cattle-turtles-system/rancher-turtles=deployed@v0.25.0 (want v0.26.0)"},
+		},
+		{"turtles ready", apps + "cattle-turtles-system/rancher-turtles=deployed@v0.26.0\n", "v0.26.0", nil},
+		{
+			"other app failed", apps + "cattle-system/rancher-scc=failed@1.0.0\n", "",
+			[]string{"cattle-system/rancher-scc=failed@1.0.0"},
+		},
+	} {
+		if got := unsettledApps(c.apps, c.want); !reflect.DeepEqual(got, c.pending) {
+			t.Errorf("%s: unsettledApps = %q, want %q", c.name, got, c.pending)
+		}
+	}
+}
