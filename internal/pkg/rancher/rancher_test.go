@@ -63,7 +63,8 @@ func TestResolveDataURL(t *testing.T) {
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/rancher/kontainer-driver-metadata/pulls/2248":
-			_, _ = w.Write([]byte(`{"head":{"sha":"e6a1c51","repo":{"full_name":"rafaelbreno/kontainer-driver-metadata"}}}`))
+			_, _ = w.Write([]byte(`{"base":{"ref":"dev-v2.16"},` +
+				`"head":{"sha":"e6a1c51","repo":{"full_name":"rafaelbreno/kontainer-driver-metadata"}}}`))
 		case "/repos/rancher/kontainer-driver-metadata/pulls/1":
 			_, _ = w.Write([]byte(`{"head":{"sha":"abc","repo":null}}`))
 		default:
@@ -73,15 +74,15 @@ func TestResolveDataURL(t *testing.T) {
 	defer api.Close()
 	ctx := context.Background()
 
-	got, err := ResolveDataURL(ctx, api.URL, "https://github.com/rancher/kontainer-driver-metadata/pull/2248")
+	got, base, err := ResolveDataURL(ctx, api.URL, "https://github.com/rancher/kontainer-driver-metadata/pull/2248")
 	want := "https://raw.githubusercontent.com/rafaelbreno/kontainer-driver-metadata/e6a1c51/data/data.json"
-	if err != nil || got != want {
-		t.Fatalf("PR resolve = %q, %v; want %q", got, err, want)
+	if err != nil || got != want || base != "dev-v2.16" {
+		t.Fatalf("PR resolve = %q, %q, %v; want %q, dev-v2.16", got, base, err, want)
 	}
 
 	raw := "https://raw.githubusercontent.com/o/r/sha/data/data.json"
-	if got, err = ResolveDataURL(ctx, api.URL, raw); err != nil || got != raw {
-		t.Fatalf("raw URL passthrough = %q, %v", got, err)
+	if got, base, err = ResolveDataURL(ctx, api.URL, raw); err != nil || got != raw || base != "" {
+		t.Fatalf("raw URL passthrough = %q, %q, %v", got, base, err)
 	}
 
 	for _, bad := range []string{
@@ -90,8 +91,28 @@ func TestResolveDataURL(t *testing.T) {
 		"https://github.com/rancher/kontainer-driver-metadata/pull/1",
 		"https://github.com/rancher/kontainer-driver-metadata/pull/404",
 	} {
-		if _, err = ResolveDataURL(ctx, api.URL, bad); err == nil {
+		if _, _, err = ResolveDataURL(ctx, api.URL, bad); err == nil {
 			t.Errorf("ResolveDataURL(%q) succeeded, want error", bad)
+		}
+	}
+}
+
+func TestCheckKDMBranch(t *testing.T) {
+	for _, ok := range []struct{ base, chart string }{
+		{"dev-v2.16", "2.16.0-7c25ce9-head"}, {"release-v2.14", "2.14.8"}, {"dev-v2.15", "v2.15.4-ce34ff1-head"},
+	} {
+		if err := CheckKDMBranch(ok.base, ok.chart); err != nil {
+			t.Errorf("CheckKDMBranch(%q, %q) = %v", ok.base, ok.chart, err)
+		}
+	}
+	for _, bad := range []struct{ base, chart string }{
+		{"dev-v2.15", "2.16.0-7c25ce9-head"}, // PR for another Rancher line
+		{"dev-v2.1", "2.16.0"},               // prefix of the right line
+		{"main", "2.16.0"},
+		{"dev-v2.16", ""},
+	} {
+		if CheckKDMBranch(bad.base, bad.chart) == nil {
+			t.Errorf("CheckKDMBranch(%q, %q) accepted", bad.base, bad.chart)
 		}
 	}
 }

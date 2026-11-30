@@ -11,6 +11,7 @@ import (
 	"github.com/rancher/distros-test-framework/config"
 	"github.com/rancher/distros-test-framework/entrypoint"
 	"github.com/rancher/distros-test-framework/internal/pkg/customflag"
+	"github.com/rancher/distros-test-framework/internal/pkg/qase"
 	"github.com/rancher/distros-test-framework/internal/pkg/rancher"
 	"github.com/rancher/distros-test-framework/internal/pkg/testcase"
 	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
@@ -219,11 +220,16 @@ func validateDay1(cfg *testcase.RancherDay1Config) {
 	}
 
 	ctx := context.Background()
-	dataURL, rerr := rancher.ResolveDataURL(ctx, rancher.GitHubAPI, kdmSource)
+	dataURL, baseBranch, rerr := rancher.ResolveDataURL(ctx, rancher.GitHubAPI, kdmSource)
+	if rerr == nil && baseBranch != "" {
+		// A PR for another Rancher line would test KDM data that this Rancher never reads.
+		rerr = rancher.CheckKDMBranch(baseBranch, flags.Charts.Version)
+	}
 	if rerr != nil {
 		resources.LogLevel("error", "%v\n", rerr)
 		os.Exit(1)
 	}
+	cfg.KDMSource, cfg.KDMBranch = kdmSource, baseBranch
 	releases, ferr := rancher.FetchReleases(ctx, dataURL, product)
 	if ferr != nil {
 		resources.LogLevel("error", "%v\n", ferr)
@@ -266,8 +272,34 @@ func resolveCNIs(cfg *testcase.RancherDay1Config, current, previous rancher.Rele
 		cfg.ProvisionCNI, current.ServerArgs.CNI.Default, cfg.ImportCNI)
 }
 
-var _ = ReportAfterSuite("Rancher Day-1 Operations Test Suite",
-	entrypoint.ReportAfterSuite(&cluster, &reportSummary))
+// qaseCases maps each Qase case to its specs; a case passes only when all of them pass.
+var qaseCases = qase.CaseSpecs{
+	// 171 Install on a Cluster: host cluster, cert-manager and Rancher, then a host reboot.
+	171: {specStartUp, specNodes, specPods, specCertManager, specRancher, specConnect, specReboot},
+	// 195 KDM PR against the Rancher line's branch.
+	195: {specKDMSource, specLoadKDM},
+	// 169 provision a custom cluster.
+	169: {specCreateDropdown, specProvision},
+	// 176 etcd snapshot and restore.
+	176: {specSnapshot, specRestore},
+	// 173 import a cluster and upgrade it through Rancher.
+	173: {specImport, specImportDropdown, specUpgrade},
+}
+
+// One suite covers several Qase cases, so results go per case instead of to QASE_TEST_CASE_ID.
+var _ = ReportAfterSuite("Rancher Day-1 Operations Test Suite", func(report Report) {
+	if !strings.EqualFold(os.Getenv("REPORT_TO_QASE"), "true") {
+		resources.LogLevel("info", "Qase reporting is not enabled")
+		return
+	}
+	client, qerr := qase.AddQase()
+	if qerr == nil {
+		qerr = client.SpecReportCaseResults(client.Ctx, cluster, &report, qaseCases, reportSummary)
+	}
+	if qerr != nil {
+		resources.LogLevel("error", "report rancherday1 results to Qase: %v", qerr)
+	}
+})
 
 var _ = AfterSuite(func() {
 	day1.Cleanup(bool(flags.Destroy))

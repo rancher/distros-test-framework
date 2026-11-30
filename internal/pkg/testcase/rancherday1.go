@@ -41,6 +41,8 @@ type RancherDay1Config struct {
 	Version         string // under test: custom cluster version and imported upgrade target
 	PreviousVersion string // released version the imported cluster starts on
 	DataURL         string
+	KDMSource       string // the KDM_SOURCE input: a PR or data.json URL
+	KDMBranch       string // the KDM PR's base branch, already checked against the Rancher line; "" for a URL
 	ResourceName    string
 	ProvisionNodes  [][]string // roles per custom cluster node, from rancher.ParseLayout
 	ImportNodes     [][]string // roles per imported cluster node; servers first
@@ -140,6 +142,58 @@ func (r *RancherDay1) ConnectRancher() {
 	r.openAndShoot(clusterListPath, "local", "rancher-logged-in")
 }
 
+// RebootHost reboots every host cluster node at once and checks Rancher comes back: the nodes
+// boot again, become Ready, Rancher and its webhook roll out and the API answers.
+func (r *RancherDay1) RebootHost() {
+	r.requireAPI()
+	ips := append(append([]string{}, r.cluster.ServerIPs...), r.cluster.AgentIPs...)
+	boots := make(map[string]string, len(ips))
+	for _, ip := range ips {
+		id, err := onNode(ip, bootIDCmd, time.Minute)
+		Expect(err).NotTo(HaveOccurred(), "read boot id of host node %s", ip)
+		boots[ip] = strings.TrimSpace(id)
+	}
+	for _, ip := range ips {
+		out, err := onNode(ip, rebootCmd, time.Minute)
+		logCommand("Reboot host node "+ip, rebootCmd, out, err)
+		Expect(err).NotTo(HaveOccurred(), "schedule reboot of host node %s", ip)
+	}
+	for _, ip := range ips {
+		// A new boot id proves the node really rebooted, not that SSH answered before the reboot fired.
+		Eventually(func() error {
+			id, err := onNode(ip, bootIDCmd, 30*time.Second)
+			if err != nil {
+				return err
+			}
+			if strings.TrimSpace(id) == boots[ip] {
+				return errors.New("still on the boot before the reboot")
+			}
+
+			return nil
+		}, "15m", "15s").Should(Succeed(), "host node %s did not come back from the reboot", ip)
+		resources.LogLevel("info", "Host node %s rebooted", ip)
+	}
+
+	var last string
+	Eventually(func(g Gomega) {
+		out, err := rancherKubectl("get", "nodes", "-o", "jsonpath={range .items[*]}{.metadata.name}="+
+			"{.status.nodeInfo.kubeletVersion}={.status.conditions[?(@.type==\"Ready\")].status} {end}")
+		g.Expect(err).NotTo(HaveOccurred())
+		logChange(&last, "Waiting for the host nodes after the reboot", out)
+		g.Expect(checkNodes(out, r.Version, len(ips))).To(Succeed())
+	}, "15m", "20s").Should(Succeed(), "host nodes not Ready after the reboot")
+	waitDeployment("rancher", "15m")
+	waitRancherWebhook()
+	Eventually(func() error {
+		_, err := r.api.ChannelReleases(context.Background(), r.Product)
+		return err
+	}, "10m", "15s").Should(Succeed(), "rancher API not answering after the host reboot")
+	r.openAndShoot(clusterListPath, "local", "rancher-after-host-reboot")
+}
+
+// rebootCmd delays the reboot so the SSH command returns cleanly instead of dying with the connection.
+const rebootCmd = "sudo systemd-run --on-active=5 systemctl reboot"
+
 // LoadKDM points Rancher at the data.json under test and waits until its channel server offers the version.
 func (r *RancherDay1) LoadKDM() {
 	r.requireAPI()
@@ -166,6 +220,16 @@ func (r *RancherDay1) LoadKDM() {
 		"rancher never offered %s from %s; check minChannelServerVersion/maxChannelServerVersion",
 		r.Version, r.DataURL)
 	resources.LogLevel("info", "Rancher offers %s versions: %v", r.Product, offered)
+}
+
+// CheckKDMSource records that the KDM PR targets this Rancher line's branch and lists both versions;
+// both were checked before any infrastructure was created.
+func (r *RancherDay1) CheckKDMSource() {
+	if r.KDMBranch == "" {
+		Skip("KDM_SOURCE is a data.json URL, not a PR, so there is no target branch to check")
+	}
+	resources.LogLevel("info", "KDM PR %s targets %s, the branch this Rancher line reads; its data.json %s lists %s and %s",
+		r.KDMSource, r.KDMBranch, r.DataURL, r.Version, r.PreviousVersion)
 }
 
 // CheckCreateDropdown screenshots the create-cluster version dropdown and checks the version under test is listed;
@@ -1046,15 +1110,18 @@ func kubectlLine(args ...string) string {
 
 // waitRancherWebhook waits for rancher-webhook, which Rancher installs shortly after its own pods
 // are ready; until it serves, the fail-closed webhook rejects every cluster create and patch.
-func waitRancherWebhook() {
+func waitRancherWebhook() { waitDeployment("rancher-webhook", "10m") }
+
+// waitDeployment waits until a cattle-system deployment has rolled out with every replica ready.
+func waitDeployment(name, timeout string) {
 	Eventually(func(g Gomega) {
-		out, err := rancherKubectl("get", "deployment", "-n", "cattle-system", "rancher-webhook",
+		out, err := rancherKubectl("get", "deployment", "-n", "cattle-system", name,
 			"-o", "jsonpath={.status.observedGeneration}/{.metadata.generation} {.status.updatedReplicas}/"+
 				"{.status.readyReplicas}/{.spec.replicas}")
-		g.Expect(err).NotTo(HaveOccurred(), "rancher-webhook deployment not created yet")
-		g.Expect(webhookRolledOut(out)).To(BeTrue(), "rancher-webhook rollout %q", out)
-	}, "10m", "10s").Should(Succeed(), "rancher-webhook never became ready")
-	resources.LogLevel("info", "rancher-webhook is ready")
+		g.Expect(err).NotTo(HaveOccurred(), "%s deployment not created yet", name)
+		g.Expect(webhookRolledOut(out)).To(BeTrue(), "%s rollout %q", name, out)
+	}, timeout, "10s").Should(Succeed(), "%s never became ready", name)
+	resources.LogLevel("info", "%s is ready", name)
 }
 
 // webhookRolledOut parses "observedGen/gen updated/ready/replicas" and reports a finished rollout.

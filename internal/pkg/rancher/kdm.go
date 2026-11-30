@@ -55,21 +55,24 @@ func ValidateVersion(product, version string) error {
 	return nil
 }
 
-// ResolveDataURL accepts a raw data.json URL or a GitHub PR URL and returns
-// a data.json URL pinned to the PR head commit, so a later push can't change the run.
-func ResolveDataURL(ctx context.Context, apiBase, source string) (string, error) {
+// ResolveDataURL accepts a raw data.json URL or a GitHub PR URL and returns a data.json URL pinned
+// to the PR head commit, so a later push can't change the run, plus the PR's base branch ("" for a URL).
+func ResolveDataURL(ctx context.Context, apiBase, source string) (dataURL, baseBranch string, err error) {
 	source = strings.TrimSpace(source)
 	m := prURLPattern.FindStringSubmatch(source)
 	if m == nil {
-		u, err := url.Parse(source)
-		if err != nil || u.Scheme != "https" || u.Host == "" {
-			return "", fmt.Errorf("KDM source must be an https data.json URL or a GitHub PR URL, got %q", source)
+		u, perr := url.Parse(source)
+		if perr != nil || u.Scheme != "https" || u.Host == "" {
+			return "", "", fmt.Errorf("KDM source must be an https data.json URL or a GitHub PR URL, got %q", source)
 		}
 
-		return source, nil
+		return source, "", nil
 	}
 
 	var pr struct {
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 		Head struct {
 			SHA  string `json:"sha"`
 			Repo *struct {
@@ -77,14 +80,33 @@ func ResolveDataURL(ctx context.Context, apiBase, source string) (string, error)
 			} `json:"repo"`
 		} `json:"head"`
 	}
-	if err := getJSON(ctx, http.DefaultClient, apiBase+"/repos/"+m[1]+"/pulls/"+m[2], &pr); err != nil {
-		return "", fmt.Errorf("resolve KDM PR %s: %w", source, err)
+	if err = getJSON(ctx, http.DefaultClient, apiBase+"/repos/"+m[1]+"/pulls/"+m[2], &pr); err != nil {
+		return "", "", fmt.Errorf("resolve KDM PR %s: %w", source, err)
 	}
 	if pr.Head.Repo == nil || pr.Head.SHA == "" {
-		return "", fmt.Errorf("KDM PR %s has no head repository (fork deleted?)", source)
+		return "", "", fmt.Errorf("KDM PR %s has no head repository (fork deleted?)", source)
 	}
 
-	return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/data/data.json", pr.Head.Repo.FullName, pr.Head.SHA), nil
+	return fmt.Sprintf("https://raw.githubusercontent.com/%s/%s/data/data.json", pr.Head.Repo.FullName, pr.Head.SHA),
+		pr.Base.Ref, nil
+}
+
+var chartLinePattern = regexp.MustCompile(`^v?(\d+)\.(\d+)\.`)
+
+// CheckKDMBranch checks a KDM PR's base branch belongs to the Rancher line of chartsVersion:
+// chart 2.16.x needs dev-v2.16 or release-v2.16, the branches Rancher 2.16 reads KDM from.
+func CheckKDMBranch(baseBranch, chartsVersion string) error {
+	m := chartLinePattern.FindStringSubmatch(chartsVersion)
+	if m == nil {
+		return fmt.Errorf("can't tell the Rancher line from chartsVersion %q", chartsVersion)
+	}
+	line := "v" + m[1] + "." + m[2]
+	if baseBranch != "dev-"+line && baseBranch != "release-"+line {
+		return fmt.Errorf("KDM PR targets %q, but Rancher %s reads KDM from dev-%s or release-%s",
+			baseBranch, chartsVersion, line, line)
+	}
+
+	return nil
 }
 
 // FetchReleases downloads data.json and returns the releases listed for product.

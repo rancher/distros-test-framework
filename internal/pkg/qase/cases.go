@@ -1,0 +1,86 @@
+package qase
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+
+	"github.com/onsi/ginkgo/v2"
+
+	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
+	"github.com/rancher/distros-test-framework/internal/resources"
+)
+
+const blockedStatus = "blocked"
+
+// CaseSpecs maps a Qase case ID to the leaf texts of the specs that together make up that case.
+type CaseSpecs map[int64][]string
+
+// SpecReportCaseResults reports one result per case into QASE_RUN_ID, for suites that cover several cases.
+func (c Client) SpecReportCaseResults(
+	ctx context.Context, cluster *driver.Cluster, report *ginkgo.Report, cases CaseSpecs, reportSummary string,
+) error {
+	runID, err := strconv.ParseInt(qaseRunID, 10, 32)
+	if err != nil {
+		return fmt.Errorf("invalid QASE_RUN_ID: %w", err)
+	}
+	tcs, _ := specReportToTestCase(report)
+	var errs []error
+	for _, req := range caseResults(cluster, tcs, cases, int32(runID), reportSummary) {
+		resources.LogLevel("info", "Qase case %d: %s", *req.caseID, req.status)
+		if cerr := c.createTestResult(ctx, &req); cerr != nil {
+			errs = append(errs, fmt.Errorf("case %d: %w", *req.caseID, cerr))
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// caseResults builds one request per case: passed only when every spec of the case passed, failed when
+// any failed, and blocked when none failed but some were skipped or never ran (a prerequisite failed).
+func caseResults(
+	cluster *driver.Cluster, tcs []TestCase, cases CaseSpecs, runID int32, reportSummary string,
+) []createResultRequest {
+	byName := make(map[string]TestCase, len(tcs))
+	for _, tc := range tcs {
+		byName[tc.Name] = tc
+	}
+	ids := make([]int64, 0, len(cases))
+	for id := range cases {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	reqs := make([]createResultRequest, 0, len(ids))
+	for _, id := range ids {
+		var specs []TestCase
+		var elapsed int64
+		failed, complete := false, true
+		for _, name := range cases[id] {
+			tc, ok := byName[name]
+			if !ok {
+				tc = TestCase{Name: name, Status: "not run"}
+			}
+			specs = append(specs, tc)
+			elapsed += tc.Elapsed
+			switch tc.Status {
+			case passStatus:
+			case skipStatus, "pending", "not run":
+				complete = false
+			default: // failed, panicked, interrupted, timedout, aborted
+				failed = true
+			}
+		}
+		caseID := id
+		req := createResultRequest{projectID: projectID, runID: runID, caseID: &caseID, time: newNullableInt64(elapsed)}
+		parseResults(cluster, specs, reportSummary, &req)
+		if !failed && !complete {
+			req.status = blockedStatus
+		}
+		reqs = append(reqs, req)
+	}
+
+	return reqs
+}

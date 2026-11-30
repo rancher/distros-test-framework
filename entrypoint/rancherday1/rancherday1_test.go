@@ -10,56 +10,82 @@ import (
 	"github.com/onsi/ginkgo/v2/types"
 )
 
+// Spec names; qaseCases (rancherday1_suite_test.go) groups them into Qase cases.
+const (
+	specStartUp        = "Start Up with no issues"
+	specNodes          = "Validate Nodes"
+	specPods           = "Validate Pods"
+	specCertManager    = "Deploys cert-manager"
+	specRancher        = "Deploys rancher manager"
+	specConnect        = "Connects to the Rancher API and UI"
+	specReboot         = "Reboots the host cluster nodes and Rancher comes back"
+	specKDMSource      = "Checks the KDM PR targets the Rancher line's branch and lists both versions"
+	specLoadKDM        = "Loads the KDM data.json under test"
+	specCreateDropdown = "Lists the version under test in the create-cluster dropdown"
+	specProvision      = "Provisions a custom cluster"
+	specSnapshot       = "Takes an etcd snapshot of the custom cluster"
+	specRestore        = "Restores the etcd snapshot on the custom cluster"
+	specImport         = "Imports a standalone cluster on the previous release"
+	specImportDropdown = "Lists the version under test in the imported cluster's edit dropdown"
+	specUpgrade        = "Upgrades the imported cluster to the version under test"
+)
+
 // rancherDeployed gates the day-1 specs: without a running Rancher they can only time out.
 var rancherDeployed bool
 
 // ContinueOnFailure keeps independent steps (e.g. import) running; dependent steps Skip on missing prerequisites.
 var _ = Describe("Test Rancher Day-1 Operations:", Ordered, ContinueOnFailure, func() {
-	It("Start Up with no issues", func() {
+	It(specStartUp, func() {
 		testcase.TestBuildCluster(cluster)
 	})
 
-	It("Validate Nodes", func() {
+	It(specNodes, func() {
 		testcase.TestNodeStatus(cluster, assert.NodeAssertReadyStatus(), nil)
 	})
 
-	It("Validate Pods", func() {
+	It(specPods, func() {
 		testcase.TestPodStatus(cluster, assert.PodAssertRestart(), assert.PodAssertReady())
 	})
 
-	It("Deploys cert-manager", func() {
+	It(specCertManager, func() {
 		testcase.TestDeployCertManager(cluster, flags.CertManager.Version)
 	})
 
-	It("Deploys rancher manager", func() {
+	It(specRancher, func() {
 		testcase.TestDeployRancher(cluster, flags)
 		rancherDeployed = true
 	})
 
-	It("Connects to the Rancher API and UI", func() {
+	It(specConnect, func() {
 		if !rancherDeployed {
 			Skip("rancher manager was not deployed")
 		}
 		day1.ConnectRancher()
 	})
 
-	It("Loads the KDM data.json under test", func() { day1.LoadKDM() })
+	It(specReboot, func() { day1.RebootHost() })
 
-	It("Lists the version under test in the create-cluster dropdown", func() { day1.CheckCreateDropdown() })
+	It(specKDMSource, func() {
+		day1.CheckKDMSource()
+	})
 
-	It("Provisions a custom cluster", func() { day1.ProvisionCustom() })
+	It(specLoadKDM, func() { day1.LoadKDM() })
 
-	It("Takes an etcd snapshot of the custom cluster", func() { day1.SnapshotCustom() })
+	It(specCreateDropdown, func() { day1.CheckCreateDropdown() })
 
-	It("Restores the etcd snapshot on the custom cluster", func() { day1.RestoreCustom() })
+	It(specProvision, func() { day1.ProvisionCustom() })
 
-	It("Imports a standalone cluster on the previous release", func() { day1.ImportStandalone() })
+	It(specSnapshot, func() { day1.SnapshotCustom() })
 
-	It("Lists the version under test in the imported cluster's edit dropdown", func() {
+	It(specRestore, func() { day1.RestoreCustom() })
+
+	It(specImport, func() { day1.ImportStandalone() })
+
+	It(specImportDropdown, func() {
 		day1.CheckImportUpgradeDropdown()
 	})
 
-	It("Upgrades the imported cluster to the version under test", func() { day1.UpgradeImported() })
+	It(specUpgrade, func() { day1.UpgradeImported() })
 })
 
 var _ = AfterEach(func() {
