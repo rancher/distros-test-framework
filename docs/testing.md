@@ -150,7 +150,7 @@ chartsArgs rancherImage=<image or url>,extraEnv[0].name=CATTLE_AGENT_IMAGE,extra
 
 `entrypoint/rancherday1` tests one k3s/RKE2 RC end to end. `INSTALL_VERSION` is that RC (the version under test), for example `v1.35.11-rc1+rke2r1`. On the same product (`ENV_PRODUCT`) the suite:
 
-1. creates the host cluster on `INSTALL_VERSION`, with `SERVER_FLAGS`/`WORKER_FLAGS`, and deploys cert-manager and Rancher on it, like `deployrancher`;
+1. creates the host cluster on `INSTALL_VERSION`, with `SERVER_FLAGS`/`WORKER_FLAGS`, and deploys cert-manager and Rancher on it, like `deployrancher`; then reboots every host node at once (each must come back with a new boot id) and waits for Ready nodes, the `rancher` and `rancher-webhook` rollouts and the API;
 2. points Rancher's `rke-metadata-config` at the data.json under test and waits for `INSTALL_VERSION` in `/v1-<product>-release/releases`;
 3. screenshots the create-cluster **Kubernetes Version** dropdown, which must list `INSTALL_VERSION`; on rke2 it also screenshots the **Container Network** dropdown, which must list the provision CNI;
 4. provisions a custom cluster on `INSTALL_VERSION` with the `provisionNodes` layout;
@@ -195,7 +195,8 @@ Once each downstream cluster is up, the suite logs the `/etc/rancher/<product>/c
 
 Steps run with `ContinueOnFailure`: the import and its upgrade still run when a custom-cluster step fails, and steps whose prerequisite failed are skipped.
 
-- `kdmSource` takes a raw data.json `https` URL or a `rancher/kontainer-driver-metadata` PR URL, which is pinned to the PR head commit.
+- `kdmSource` takes a raw data.json `https` URL or a `rancher/kontainer-driver-metadata` PR URL, which is pinned to the PR head commit. A PR must target the KDM branch of the Rancher chart's line (`chartsVersion` 2.16.x needs `dev-v2.16` or `release-v2.16`); this is checked before any infrastructure is created. A raw URL skips that check, and its spec is skipped.
+- `K8S_PREVIOUS_VERSION` must be older than `INSTALL_VERSION` (major.minor.patch), so the imported cluster's upgrade is never a downgrade.
 - `INSTALL_VERSION` and `K8S_PREVIOUS_VERSION` must both be listed in that data.json for the product. This is checked before any infrastructure is created.
 - Downstream nodes are extra EC2 instances (10 with the default layouts) that use the cluster's AMI, instance type, subnet, security group and SSH key. Each ID is written to the qainfra run's `extra-instances.txt` as soon as it's created. With `-destroy true`, cleanup happens in two places:
   - the suite's AfterSuite terminates them in parallel and waits until each is gone, before the infrastructure is destroyed;
@@ -223,6 +224,16 @@ Artifacts are written to `artifacts/rancherday1/`. Jenkins archives them as buil
 
 The job log also records every command the workflow runs and its output (tail): settings changes, cluster manifests, node registration, standalone installs, the import, the snapshot/restore/upgrade patches, and the marker ConfigMap checks. Registration and join tokens are always shown as `<token>`/`<join-token>`. Long waits log the observed state (ready flag, Rancher version, each node's version, snapshot/restore phase) whenever it changes. When Rancher marks a snapshot or restore `Failed`, the spec fails at once, because a new request is needed to retry. The failure message then quotes the custom nodes' `rancher-system-agent` errors from the last hour.
 - `screenshots/NN-FAILED-<spec>-page.png` and `NN-FAILED-<spec>-clusters.png`, per failed spec. The first is the page the browser was on; it explains UI failures, but for API-driven steps it's whatever an earlier UI step left open. The second is a fresh Cluster Management list showing every cluster's state and version at the time of the failure.
+
+Qase: with `REPORT_TO_QASE=true` and `QASE_RUN_ID`, the suite reports one result per case instead of one for `QASE_TEST_CASE_ID`. A case passes only when all of its specs pass. It fails when any of them fails, and it's `blocked` when none failed but some were skipped or never ran (a prerequisite failed). The mapping is `qaseCases` in `rancherday1_suite_test.go`:
+
+| Case | Specs |
+|---|---|
+| 171 Install on a Cluster | host cluster build, node and pod checks, cert-manager, Rancher deploy and connect, host reboot |
+| 195 KDM PRs against their branches | KDM PR branch check, KDM load |
+| 169 | create dropdown, custom cluster provisioning |
+| 176 | etcd snapshot, restore |
+| 173 | import, imported edit dropdown, upgrade |
 
 Credentials: the browser authenticates with an API session token set as an `httpOnly` cookie, so no password is typed or rendered. A screenshot is refused when the page shows the bootstrap password, the session token or a registration token. Registration and import commands are sent over SSH stdin, so their tokens never appear in logs or errors.
 
