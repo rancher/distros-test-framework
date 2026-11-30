@@ -1,9 +1,14 @@
 package aws
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/service/ec2"
 
 	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
 )
@@ -39,4 +44,34 @@ func TestRecordAndForgetInstances(t *testing.T) {
 	if err := none.ForgetInstances("i-0ddd"); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// slowCreateEC2 launches one instance and then never gets past the status wait.
+type slowCreateEC2 struct{ fakeEC2 }
+
+func (*slowCreateEC2) RunInstances(*ec2.RunInstancesInput) (*ec2.Reservation, error) {
+	return &ec2.Reservation{Instances: []*ec2.Instance{{InstanceId: aws.String("i-0new")}}}, nil
+}
+
+func (*slowCreateEC2) DescribeInstanceStatus(*ec2.DescribeInstanceStatusInput) (*ec2.DescribeInstanceStatusOutput, error) {
+	return nil, errors.New("status unavailable")
+}
+
+func TestCreateRecordsIDBeforeStatusWait(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "extra-instances.txt")
+	infra := &driver.Cluster{Aws: driver.AwsConfig{TrackedInstancesFile: path}}
+	infra.Aws.EC2.VolumeSize = "20"
+	c := Client{infra: infra, ec2: &slowCreateEC2{}}
+
+	// The first status poll is 15s away; a kill during that wait must still leave the ID for destroy.sh.
+	go func() { _, _, _, _ = c.CreateInstances("node") }()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, _ := os.ReadFile(path); string(raw) == "i-0new\n" {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	raw, _ := os.ReadFile(path)
+	t.Fatalf("instance not recorded during the status wait; file = %q", raw)
 }

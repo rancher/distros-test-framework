@@ -366,6 +366,25 @@ func TestVersionUnderTest(t *testing.T) {
 	}
 }
 
+func TestOlderRelease(t *testing.T) {
+	for _, c := range []struct {
+		previous, current string
+		want              bool
+	}{
+		{"v1.37.2+k3s1", "v1.37.3-rc1+k3s1", true},
+		{"v1.36.6+rke2r2", "v1.37.3-rc1+rke2r1", true},   // minor upgrade
+		{"v1.35.10+rke2r1", "v1.35.11-rc1+rke2r1", true}, // patch 10 vs 11 compares numerically
+		{"v1.37.2+k3s1", "v1.36.7-rc1+k3s1", false},      // a downgrade
+		{"v1.37.3+k3s1", "v1.37.3-rc1+k3s1", false},      // the GA of the same patch is not older
+		{"v1.37.3+k3s1", "v1.37.3+k3s2", false},          // same Kubernetes version
+		{"garbage", "v1.37.3-rc1+k3s1", false},
+	} {
+		if got := OlderRelease(c.previous, c.current); got != c.want {
+			t.Errorf("OlderRelease(%q, %q) = %v, want %v", c.previous, c.current, got, c.want)
+		}
+	}
+}
+
 func TestVersionMatches(t *testing.T) {
 	cases := []struct {
 		reported, version string
@@ -377,6 +396,7 @@ func TestVersionMatches(t *testing.T) {
 		{"v1.37.2+k3s1", "v1.37.3-rc1+k3s1", false},      // upgrade not done yet
 		{"v1.37.3-rc2+k3s1", "v1.37.3-rc1+k3s1", false},  // a different RC
 		{"v1.37.3+k3s1", "v1.37.3+k3s2", false},          // a different release
+		{"v1.37.3+k3s1", "v1.37.3-rc1+k3s1", false},      // k3s GA binary is not proof of the RC
 	}
 	for _, c := range cases {
 		if got := VersionMatches(c.reported, c.version); got != c.want {

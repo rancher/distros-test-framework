@@ -162,8 +162,31 @@ func VersionUnderTest(installVersion, k8sVersion string) (string, error) {
 
 var rcSuffix = regexp.MustCompile(`-rc\d+`)
 
+// OlderRelease reports whether previous's Kubernetes version is older than current's, so upgrading
+// from previous to current is an upgrade; both must already pass ValidateVersion.
+func OlderRelease(previous, current string) bool {
+	var p, c [3]int
+	if _, err := fmt.Sscanf(previous, "v%d.%d.%d", &p[0], &p[1], &p[2]); err != nil {
+		return false
+	}
+	if _, err := fmt.Sscanf(current, "v%d.%d.%d", &c[0], &c[1], &c[2]); err != nil {
+		return false
+	}
+	for i := range p {
+		if p[i] != c[i] {
+			return p[i] < c[i]
+		}
+	}
+
+	return false
+}
+
 // VersionMatches reports whether a kubelet or Rancher reported version is version. RKE2 RC builds
-// report without -rcN (v1.35.11+rke2r1), K3s RC builds keep it (v1.37.3-rc1+k3s1).
+// report without -rcN (v1.35.11+rke2r1); K3s RC builds keep it, so K3s must match exactly.
 func VersionMatches(reported, version string) bool {
-	return reported == version || reported == rcSuffix.ReplaceAllString(version, "")
+	if reported == version {
+		return true
+	}
+
+	return strings.Contains(version, "+rke2r") && reported == rcSuffix.ReplaceAllString(version, "")
 }

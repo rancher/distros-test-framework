@@ -205,15 +205,17 @@ func validateDay1(cfg *testcase.RancherDay1Config) {
 		resources.LogLevel("error", "kdmSource, INSTALL_VERSION and k8sPreviousVersion are required\n")
 		os.Exit(1)
 	}
-	if previousVersion == version || strings.Contains(previousVersion, "-rc") {
-		resources.LogLevel("error", "k8sPreviousVersion must be a released version older than INSTALL_VERSION\n")
-		os.Exit(1)
-	}
 	for _, v := range []string{version, previousVersion} {
 		if verr := rancher.ValidateVersion(product, v); verr != nil {
 			resources.LogLevel("error", "%v\n", verr)
 			os.Exit(1)
 		}
+	}
+	// The imported cluster is upgraded to the RC, so a newer or equal start would be a downgrade.
+	if strings.Contains(previousVersion, "-rc") || !rancher.OlderRelease(previousVersion, version) {
+		resources.LogLevel("error", "k8sPreviousVersion %s must be a released version older than INSTALL_VERSION %s\n",
+			previousVersion, version)
+		os.Exit(1)
 	}
 
 	ctx := context.Background()
@@ -248,7 +250,7 @@ func validateDay1(cfg *testcase.RancherDay1Config) {
 // which the dashboard preselects; the standalone cluster defaults to rke2's own default, canal.
 func resolveCNIs(cfg *testcase.RancherDay1Config, current, previous rancher.Release) {
 	var err error
-	if cfg.ProvisionCNI, err = rancher.ResolveCNI(current, provisionCNI, current.ServerArgs.CNI.Default); err != nil {
+	if cfg.ProvisionCNI, err = rancher.ResolveCNI(&current, provisionCNI, current.ServerArgs.CNI.Default); err != nil {
 		resources.LogLevel("error", "provisionCni: %v\n", err)
 		os.Exit(1)
 	}
@@ -256,7 +258,7 @@ func resolveCNIs(cfg *testcase.RancherDay1Config, current, previous rancher.Rele
 	if importChoice == "" {
 		importChoice = rancher.FlagsCNI(cfg.ImportServerFlags)
 	}
-	if cfg.ImportCNI, err = rancher.ResolveCNI(previous, importChoice, "canal"); err != nil {
+	if cfg.ImportCNI, err = rancher.ResolveCNI(&previous, importChoice, "canal"); err != nil {
 		resources.LogLevel("error", "importCni: %v\n", err)
 		os.Exit(1)
 	}

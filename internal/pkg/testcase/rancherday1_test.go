@@ -46,13 +46,22 @@ func TestLogChange(t *testing.T) {
 	}
 }
 
-func TestNodeVersions(t *testing.T) {
-	got := nodeVersions("ip-1=v1.37.3-rc1+k3s1 ip-2=v1.37.2+k3s1 ")
-	if got != "v1.37.3-rc1+k3s1 v1.37.2+k3s1" {
-		t.Fatalf("nodeVersions = %q", got)
+func TestCheckNodes(t *testing.T) {
+	const rc = "v1.37.3-rc1+k3s1"
+	if err := checkNodes("ip-1="+rc+"=True ip-2="+rc+"=True ", rc, 2); err != nil {
+		t.Fatalf("ready upgraded nodes: %v", err)
 	}
-	if nodeVersions("") != "" {
-		t.Fatal("empty node list must give no versions")
+	for listing, why := range map[string]string{
+		"ip-1=" + rc + "=True ip-2=" + rc + "=False":   "a node on the version but not Ready",
+		"ip-1=" + rc + "=True ip-2=" + rc + "=Unknown": "a node whose kubelet stopped reporting",
+		"ip-1=" + rc + "=True ip-2=" + rc + "=":        "a node without a Ready condition yet",
+		"ip-1=" + rc + "=True ip-2=v1.37.2+k3s1=True":  "a node not upgraded",
+		"ip-1=" + rc + "=True":                         "a missing node",
+		"":                                             "no nodes",
+	} {
+		if checkNodes(listing, rc, 2) == nil {
+			t.Errorf("checkNodes accepted %s: %q", why, listing)
+		}
 	}
 }
 

@@ -203,12 +203,23 @@ func writeDestroyScript(dir string, m *runManifest) error {
 	b.WriteString("MANIFEST=\"$RUN_DIR/" + runManifestName + "\"\n")
 	// The playbook's credentials file must not outlive an aborted run, whatever happens below.
 	b.WriteString("rm -f \"$RUN_DIR/" + airgapSecretsName + "\"\n")
+	// The run's own region: AWS_REGION may be unset or name another region, which reads as "already gone".
+	if m.Region != "" {
+		b.WriteString("set -- --region " + shellQuote(m.Region) + "\n")
+	} else {
+		b.WriteString("set --\nif [ -n \"${AWS_REGION:-}\" ]; then set -- --region \"$AWS_REGION\"; fi\n")
+	}
+	b.WriteString(extraInstancesCleanup)
+	leaked := "if [ \"$EXTRA_FAILED\" != 0 ]; then echo \"run " + m.RunID +
+		": instances created outside tofu were not all terminated; see above\"; exit 1; fi\n"
+	// A run can be marked destroyed while suite-created instances remain, so they are checked first.
 	b.WriteString("if grep -q '\"status\": \"" + runStatusDestroyed + "\"' \"$MANIFEST\"; then\n")
+	b.WriteString("  terminate_extra \"$@\"\n  " + leaked)
 	b.WriteString("  echo \"run " + m.RunID + " already destroyed\"; exit 0\nfi\n")
 	b.WriteString("if [ \"${FORCE:-0}\" != \"1\" ] && ! grep -q '\"destroy_policy\": true' \"$MANIFEST\"; then\n")
 	b.WriteString("  echo \"run " + m.RunID + " was kept on purpose (destroy=false); ")
 	b.WriteString("rerun with FORCE=1 to remove\"; exit 0\nfi\n")
-	b.WriteString(extraInstancesCleanup)
+	b.WriteString("terminate_extra \"$@\"\n")
 	b.WriteString("cd " + shellQuote(m.TofuDir) + "\n")
 	b.WriteString("tofu workspace select " + shellQuote(m.Workspace) + "\n")
 	b.WriteString("tofu destroy -auto-approve")
@@ -217,8 +228,7 @@ func writeDestroyScript(dir string, m *runManifest) error {
 	}
 	b.WriteString("\n")
 	// A leaked extra instance must fail the cleanup, but only after tofu destroy has still run.
-	b.WriteString("if [ \"$EXTRA_FAILED\" != 0 ]; then echo \"run " + m.RunID +
-		": instances created outside tofu were not all terminated; see above\"; exit 1; fi\n")
+	b.WriteString(leaked)
 	b.WriteString("sed -i.bak 's/\"status\": \"[a-z_]*\"/\"status\": \"" + runStatusDestroyed + "\"/' \"$MANIFEST\"")
 	b.WriteString(" && rm -f \"$MANIFEST.bak\"\n")
 	b.WriteString("echo \"run " + m.RunID + " destroyed\"\n")
@@ -230,12 +240,11 @@ func writeDestroyScript(dir string, m *runManifest) error {
 	return nil
 }
 
-// extraInstancesCleanup terminates the instances listed in extra-instances.txt (created outside
-// tofu), treating already-deleted ones as done; failures are reported after tofu destroy.
+// extraInstancesCleanup defines terminate_extra, which terminates the instances in extra-instances.txt
+// (created outside tofu) and empties the file once all are gone; args are the aws region options.
 const extraInstancesCleanup = `EXTRA="$RUN_DIR/` + runExtraInstances + `"
 EXTRA_FAILED=0
-set --
-if [ -n "${AWS_REGION:-}" ]; then set -- --region "$AWS_REGION"; fi
+terminate_extra() {
 if [ -s "$EXTRA" ]; then
   grep -E '^i-[0-9a-f]+$' "$EXTRA" | sort -u > "$EXTRA.ids" || true
   # Read from a file, not a pipe: a piped loop runs in a subshell and would lose EXTRA_FAILED.
@@ -254,13 +263,33 @@ if [ -s "$EXTRA" ]; then
     fi
   done < "$EXTRA.ids"
   rm -f "$EXTRA.ids"
+  if [ "$EXTRA_FAILED" = 0 ]; then : > "$EXTRA"; fi
 fi
+}
 `
 
 // shellQuote single-quotes a value for POSIX sh.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
+
+// pendingExtraInstances returns the instance IDs still listed in the run's extra-instances.txt.
+func pendingExtraInstances(dir string) []string {
+	raw, err := os.ReadFile(extraInstancesPath(dir))
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, line := range strings.Fields(string(raw)) {
+		if instanceIDRE.MatchString(line) {
+			ids = append(ids, line)
+		}
+	}
+
+	return ids
+}
+
+var instanceIDRE = regexp.MustCompile(`^i-[0-9a-f]+$`)
 
 // logRunHandoff prints what an operator needs to recover or clean a run by hand.
 func logRunHandoff(dir string, m *runManifest) {

@@ -108,28 +108,7 @@ func (c Client) CreateInstances(names ...string) (externalIPs, privateIPs, ids [
 		wg.Add(1)
 		go func(n string) {
 			defer wg.Done()
-			res, err := c.create(n)
-			if err != nil {
-				errChan <- resources.ReturnLogError("error creating instance: %w\n", err)
-				return
-			}
-			nodeID, err := extractID(res)
-			if err != nil {
-				errChan <- resources.ReturnLogError("error extracting instance id: %w\n", err)
-				return
-			}
-			externalIp, privateIp, err := c.fetchIP(nodeID)
-			if err != nil {
-				// Preserve the ID so the successful RunInstances call can be rolled
-				// back even when a later status/IP lookup fails.
-				resChan <- response{nodeId: nodeID}
-				errChan <- resources.ReturnLogError("error fetching ip: %w\n", err)
-				return
-			}
-			resources.LogLevel("info", "Created instance-> {id: %s, name: %s, ip: %s}",
-				nodeID, n, externalIp)
-
-			resChan <- response{nodeId: nodeID, externalIp: externalIp, privateIp: privateIp}
+			c.createOne(n, resChan, errChan)
 		}(n)
 	}
 	go func() {
@@ -149,13 +128,41 @@ func (c Client) CreateInstances(names ...string) (externalIPs, privateIPs, ids [
 
 	// Track before the rollback: if its termination call fails, the end-of-suite
 	// cleanup can still retry these exact IDs (TerminateInstances is idempotent).
-	c.track(nodeIds...)
+	trackInstances(nodeIds...)
 
 	if rollbackErr := c.rollbackOnCreateErr(errChan, nodeIds); rollbackErr != nil {
 		return nil, nil, nil, rollbackErr
 	}
 
 	return externalIps, privateIps, nodeIds, nil
+}
+
+// createOne launches instance n and sends its ID and IPs, or an error, to the CreateInstances channels.
+func (c Client) createOne(n string, resChan chan<- response, errChan chan<- error) {
+	res, err := c.create(n)
+	if err != nil {
+		errChan <- resources.ReturnLogError("error creating instance: %w\n", err)
+		return
+	}
+	nodeID, err := extractID(res)
+	if err != nil {
+		errChan <- resources.ReturnLogError("error extracting instance id: %w\n", err)
+		return
+	}
+	// Record before the status/IP waits, so a process killed during them can't leak the instance.
+	c.recordInstances(nodeID)
+	externalIp, privateIp, err := c.fetchIP(nodeID)
+	if err != nil {
+		// Preserve the ID so the successful RunInstances call can be rolled
+		// back even when a later status/IP lookup fails.
+		resChan <- response{nodeId: nodeID}
+		errChan <- resources.ReturnLogError("error fetching ip: %w\n", err)
+		return
+	}
+	resources.LogLevel("info", "Created instance-> {id: %s, name: %s, ip: %s}",
+		nodeID, n, externalIp)
+
+	resChan <- response{nodeId: nodeID, externalIp: externalIp, privateIp: privateIp}
 }
 
 // rollbackOnCreateErr drains create errors and, when any occurred, terminates
@@ -185,18 +192,14 @@ func (c Client) rollbackOnCreateErr(errChan <-chan error, nodeIds []string) erro
 var (
 	trackedMu          sync.Mutex
 	trackedInstanceIDs []string
+	// trackedFileMu serializes the parallel creates' appends with ForgetInstances' rewrite.
+	trackedFileMu sync.Mutex
 )
 
 func trackInstances(ids ...string) {
 	trackedMu.Lock()
 	defer trackedMu.Unlock()
 	trackedInstanceIDs = append(trackedInstanceIDs, ids...)
-}
-
-// track remembers ids for the suite's own cleanup and records them for the run's destroy.sh.
-func (c Client) track(ids ...string) {
-	trackInstances(ids...)
-	c.recordInstances(ids...)
 }
 
 // recordInstances appends ids to the run's tracked-instances file, which destroy.sh reads when
@@ -206,6 +209,8 @@ func (c Client) recordInstances(ids ...string) {
 	if path == "" || len(ids) == 0 {
 		return
 	}
+	trackedFileMu.Lock()
+	defer trackedFileMu.Unlock()
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err == nil {
 		_, err = f.WriteString(strings.Join(ids, "\n") + "\n")
@@ -224,6 +229,8 @@ func (c Client) ForgetInstances(ids ...string) error {
 	if path == "" {
 		return nil
 	}
+	trackedFileMu.Lock()
+	defer trackedFileMu.Unlock()
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil

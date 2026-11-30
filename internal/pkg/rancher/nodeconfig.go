@@ -41,7 +41,7 @@ func ValidateCNI(product, cni string) error {
 var cniCharts = []string{"canal", "calico", "cilium", "flannel", "multus"}
 
 // ResolveCNI returns cni, or def when cni is empty, after checking the KDM release offers it.
-func ResolveCNI(rel Release, cni, def string) (string, error) {
+func ResolveCNI(rel *Release, cni, def string) (string, error) {
 	if cni == "" {
 		cni = def
 	}
@@ -111,7 +111,7 @@ func ParseFlags(flags string) (map[string]any, error) {
 }
 
 // NodeConfig merges flags with the keys the test owns into config.yaml content; flags may not set owned keys.
-func NodeConfig(flags map[string]any, owned map[string]any) (string, error) {
+func NodeConfig(flags, owned map[string]any) (string, error) {
 	cfg := make(map[string]any, len(flags)+len(owned))
 	for k, v := range flags {
 		cfg[k] = v

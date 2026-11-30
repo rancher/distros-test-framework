@@ -372,8 +372,8 @@ func (r *RancherDay1) prepareStandaloneNode(ip, kind string, owned map[string]an
 		if r.ImportCNI != "" && rancher.FlagsCNI(flags) == "" {
 			owned["cni"] = r.ImportCNI
 		}
-		for _, f := range r.ImportOptionalFiles {
-			r.fetchOptionalFile(ip, f)
+		for i := range r.ImportOptionalFiles {
+			fetchOptionalFile(ip, &r.ImportOptionalFiles[i])
 		}
 	}
 	if r.Product == "rke2" && rancher.IsCIS(flags) {
@@ -395,7 +395,7 @@ printf "%s\n" vm.panic_on_oom=0 vm.overcommit_memory=1 kernel.panic=10 kernel.pa
   kernel.keys.root_maxbytes=25000000 > /etc/sysctl.d/60-rke2-cis.conf && systemctl restart systemd-sysctl'`
 
 // fetchOptionalFile downloads one OPTIONAL_FILES entry, already validated by rancher.ParseOptionalFiles.
-func (r *RancherDay1) fetchOptionalFile(ip string, f rancher.OptionalFile) {
+func fetchOptionalFile(ip string, f *rancher.OptionalFile) {
 	dest := resources.ShellQuote(f.Dest)
 	cmd := "sudo mkdir -p " + resources.ShellQuote(filepath.Dir(f.Dest)) +
 		" && sudo curl -sfL --retry 3 -o " + dest + " " + resources.ShellQuote(f.URL) + " && sudo chmod 644 " + dest
@@ -850,17 +850,15 @@ func (r *RancherDay1) waitClusterVersion(name, id, kubectlIP, version string, no
 		reported, _ := rancherKubectl("get", "clusters.management.cattle.io", id,
 			"-o", "jsonpath={.status.version.gitVersion}")
 		kubelets, nodeErr := onNode(kubectlIP, downstreamKubectl(r.Product)+" get nodes -o jsonpath="+
-			"'{range .items[*]}{.metadata.name}={.status.nodeInfo.kubeletVersion} {end}'", time.Minute)
+			"'{range .items[*]}{.metadata.name}={.status.nodeInfo.kubeletVersion}="+
+			"{.status.conditions[?(@.type==\"Ready\")].status} {end}'", time.Minute)
 		logChange(&last, what, fmt.Sprintf("ready=%s rancher=%s nodes=[%s]", ready, reported, strings.TrimSpace(kubelets)))
 
 		g.Expect(ready).To(Equal("true"), "%s not ready", name)
 		g.Expect(rancher.VersionMatches(reported, version)).To(BeTrue(), "rancher reports %s at %q", name, reported)
 		g.Expect(nodeErr).NotTo(HaveOccurred())
-		kubelets = nodeVersions(kubelets)
-		g.Expect(strings.Fields(kubelets)).To(HaveLen(nodes), "%s node count", name)
-		for _, kubelet := range strings.Fields(kubelets) {
-			g.Expect(rancher.VersionMatches(kubelet, version)).To(BeTrue(), "%s node still on %s", name, kubelet)
-		}
+		// Rancher's status.ready stays true once set, so recovery after a restore or upgrade needs node Ready.
+		g.Expect(checkNodes(kubelets, version, nodes)).To(Succeed(), "%s nodes", name)
 	}, timeout, "20s").Should(Succeed(), "%s did not become ready on %s", name, version)
 	resources.LogLevel("info", "%s is ready on %s with %d nodes", name, version, nodes)
 }
@@ -920,16 +918,26 @@ func (r *RancherDay1) checkCNI(name, kubectlIP, cni string) {
 	resources.LogLevel("info", "%s runs cni %s (kube-system HelmCharts: %s)", name, cni, charts)
 }
 
-// nodeVersions turns "name=version name=version" into the space-separated versions.
-func nodeVersions(pairs string) string {
-	var versions []string
-	for _, pair := range strings.Fields(pairs) {
-		if _, v, ok := strings.Cut(pair, "="); ok {
-			versions = append(versions, v)
+// checkNodes checks a "name=kubeletVersion=readyStatus ..." listing has count nodes, all on version and Ready.
+func checkNodes(listing, version string, count int) error {
+	entries := strings.Fields(listing)
+	if len(entries) != count {
+		return fmt.Errorf("%d nodes, want %d: [%s]", len(entries), count, listing)
+	}
+	for _, entry := range entries {
+		parts := strings.SplitN(entry, "=", 3)
+		if len(parts) != 3 {
+			return fmt.Errorf("unexpected node entry %q", entry)
+		}
+		if !rancher.VersionMatches(parts[1], version) {
+			return fmt.Errorf("node %s still on %s", parts[0], parts[1])
+		}
+		if parts[2] != "True" {
+			return fmt.Errorf("node %s on %s is not Ready (Ready=%q)", parts[0], parts[1], parts[2])
 		}
 	}
 
-	return strings.Join(versions, " ")
+	return nil
 }
 
 // bumpGeneration sets spec.rkeConfig.<field> to body (holding one %d) with the next generation and returns it.

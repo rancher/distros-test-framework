@@ -6,12 +6,13 @@ import (
 )
 
 func TestValidateCNI(t *testing.T) {
-	for _, ok := range []struct{ product, cni string }{{"rke2", ""}, {"k3s", ""}, {"rke2", "cilium"}, {"rke2", "multus,canal"}} {
+	type pc struct{ product, cni string }
+	for _, ok := range []pc{{"rke2", ""}, {"k3s", ""}, {"rke2", "cilium"}, {"rke2", "multus,canal"}} {
 		if err := ValidateCNI(ok.product, ok.cni); err != nil {
 			t.Errorf("ValidateCNI(%q, %q) = %v", ok.product, ok.cni, err)
 		}
 	}
-	for _, bad := range []struct{ product, cni string }{{"k3s", "flannel"}, {"rke2", "Cilium"}, {"rke2", "cilium\nprofile: x"}} {
+	for _, bad := range []pc{{"k3s", "flannel"}, {"rke2", "Cilium"}, {"rke2", "cilium\nprofile: x"}} {
 		if ValidateCNI(bad.product, bad.cni) == nil {
 			t.Errorf("ValidateCNI(%q, %q) accepted", bad.product, bad.cni)
 		}
@@ -53,7 +54,8 @@ func TestNodeConfig(t *testing.T) {
 
 func TestParseOptionalFiles(t *testing.T) {
 	sum := strings.Repeat("a", 64)
-	files, err := ParseOptionalFiles("/etc/rancher/rke2/custom-psa.yaml,https://example.com/psa.yaml /etc/x,https://e.com/x," + sum)
+	psa := "/etc/rancher/rke2/custom-psa.yaml,https://example.com/psa.yaml"
+	files, err := ParseOptionalFiles(psa + " /etc/x,https://e.com/x," + sum)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,14 +100,14 @@ func TestResolveCNI(t *testing.T) {
 		{"", "canal", "canal"},
 		{"multus,canal", "", "multus,canal"},
 	} {
-		if got, err := ResolveCNI(rel, tc.cni, tc.def); err != nil || got != tc.want {
+		if got, err := ResolveCNI(&rel, tc.cni, tc.def); err != nil || got != tc.want {
 			t.Errorf("ResolveCNI(%q, %q) = %q, %v; want %q", tc.cni, tc.def, got, err, tc.want)
 		}
 	}
-	if _, err := ResolveCNI(rel, "flannel", ""); err == nil {
+	if _, err := ResolveCNI(&rel, "flannel", ""); err == nil {
 		t.Error("ResolveCNI accepted a cni KDM does not offer")
 	}
-	if _, err := ResolveCNI(Release{}, "", ""); err == nil {
+	if _, err := ResolveCNI(&Release{}, "", ""); err == nil {
 		t.Error("ResolveCNI accepted no cni and no default")
 	}
 }
