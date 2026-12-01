@@ -24,7 +24,7 @@ type TerminalRun struct {
 	// who answers, in the run's messages
 	User string
 
-	// LimitFor lowers a controller's limit before each trigger (Scheduler.LimitFor); may be nil.
+	// LimitFor sets a controller's limit before each trigger (Scheduler.LimitFor); may be nil.
 	LimitFor func(controller string, configured, ours int) int
 
 	mu   sync.Mutex

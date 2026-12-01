@@ -10,9 +10,12 @@ controllers:
   mower:
     url: https://mower.jenkins.qa.rancher.space
     maxConcurrent: 6
+    # while no other build runs there; 4 while another bot's builds do (cmd/releasebot)
+    idleMaxConcurrent: 10
   baler:
     url: https://baler.jenkins.qa.rancher.space
     maxConcurrent: 6
+    idleMaxConcurrent: 10
     # Baler's airgap and conformance jobs are the legacy (non-qainfra) pipeline, run from main.
     params: {BRANCH: main}
 
@@ -66,10 +69,13 @@ jobs:
      path: distros_qa/rke2-tests/rke2_kill_all_uninstall_qainfra}
   - {name: rke2-kill-all-uninstall-arm, product: rke2, controller: mower, phase: 2, code: ka,
      path: distros_qa/rke2-tests/rke2_kill_all_uninstall_arm_qainfra}
+  # The dual-stack and IPv6-only jobs run aganesh-suse's DTF fork; its qa-infra-RC-1 is stale.
   - {name: rke2-dual-stack, product: rke2, controller: mower, optional: true, phase: 2, code: ds,
-     path: distros_qa/rke2-tests/rke2_dual_stack_qainfra}
+     path: distros_qa/rke2-tests/rke2_dual_stack_qainfra,
+     params: {BRANCH: ds-ipv6-support}}
   - {name: rke2-ipv6-only, product: rke2, controller: mower, optional: true, phase: 2, code: i6,
-     path: distros_qa/rke2-tests/rke2_ipv6_only_qainfra}
+     path: distros_qa/rke2-tests/rke2_ipv6_only_qainfra,
+     params: {BRANCH: ds-ipv6-support}}
   - {name: rke2-nvidia, product: rke2, controller: mower, phase: 2, code: nv,
      path: distros_qa/rke2-tests/rke2_nvidia_test_qainfra}
   - {name: rke2-windows-agent, product: rke2, controller: mower, optional: true, phase: 2, code: wa,
@@ -168,10 +174,13 @@ jobs:
      path: distros_qa/k3s-tests/k3s_kill_all_uninstall_qainfra}
   - {name: k3s-kill-all-uninstall-arm, product: k3s, controller: mower, phase: 2, code: ka,
      path: distros_qa/k3s-tests/k3s_kill_all_uninstall_arm_qainfra}
+  # The dual-stack and IPv6-only jobs run aganesh-suse's DTF fork; its qa-infra-RC-1 is stale.
   - {name: k3s-dual-stack, product: k3s, controller: mower, optional: true, phase: 2, code: ds,
-     path: distros_qa/k3s-tests/k3s_dual_stack_qainfra}
+     path: distros_qa/k3s-tests/k3s_dual_stack_qainfra,
+     params: {BRANCH: ds-ipv6-k3s-support}}
   - {name: k3s-ipv6-only, product: k3s, controller: mower, optional: true, phase: 2, code: i6,
-     path: distros_qa/k3s-tests/k3s_ipv6_only_qainfra}
+     path: distros_qa/k3s-tests/k3s_ipv6_only_qainfra,
+     params: {BRANCH: ds-ipv6-k3s-support}}
   # Phase 3, airgap: each job keeps its own TEST_ARGS, as the batch does.
   - {name: k3s-private-registry, product: k3s, controller: mower, phase: 3, code: pr,
      path: distros_qa/k3s-tests/k3s_private_registry_qainfra, baler: k3s-tests/k3s_private_registry}

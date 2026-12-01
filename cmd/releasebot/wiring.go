@@ -95,12 +95,21 @@ func executeInTerminal(ctx context.Context, o *options, app *releasebot.App) err
 	switch {
 	case o.resume && saved == nil:
 		return fmt.Errorf("-resume: no saved run in %s", terminal.StatePath)
-	case o.resume:
-		return terminal.Resume(ctx, app, saved, failures)
-	case saved != nil:
+	case !o.resume && saved != nil:
 		return fmt.Errorf("not running: %q (started %s UTC) is saved in %s and its builds may still run; carry "+
 			"it on with -resume, or remove the file once they have ended", saved.Request,
 			saved.Started.Format("2006-01-02 15:04"), terminal.StatePath)
+	}
+
+	// 4 while another bot's builds run on a controller, its idleMaxConcurrent while nothing else does
+	limit, limitErr := app.ReleaseLimit(4)
+	if limitErr != nil {
+		return limitErr
+	}
+	terminal.LimitFor = limit
+
+	if o.resume {
+		return terminal.Resume(ctx, app, saved, failures)
 	}
 
 	p, err := app.Prepare(ctx, releasebot.ParseRequest(o.message))
@@ -138,6 +147,8 @@ func localTriage(ctx context.Context, o *options, app *releasebot.App) (*release
 		return nil, fmt.Errorf("-triage-local: %w", err)
 	}
 
+	triage := releasebot.TriageFunc(ct.Triage)
+
 	// refused before anything starts: without Bedrock every failure would wait for the captain
 	if os.Getenv("CLAUDE_SANDBOX_PROVIDER") == "bedrock" {
 		identity, whoamiErr := bedrockIdentity(ctx, o.triageCmd)
@@ -147,9 +158,11 @@ func localTriage(ctx context.Context, o *options, app *releasebot.App) (*release
 				"bedrock doctor tells which), also after a Docker engine change", whoamiErr)
 		}
 		resources.LogLevel("info", "bedrock identity: %s", identity)
+
+		triage = signInAgain(triage, func(ctx context.Context) error { return bedrockLogin(ctx, o.triageCmd) })
 	}
 
-	return app.LocalFailureTriage(ct.Triage, o.triageWait), nil
+	return app.LocalFailureTriage(triage, o.triageWait), nil
 }
 
 // cliStatePath keeps the CLI's run next to the listener's state, under the same lock.

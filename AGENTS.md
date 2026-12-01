@@ -169,6 +169,7 @@ Build and lint success alone do not establish readability or maintainability.
 
 ## Commits and Pull Requests
 
+- Apply the `unslop` skill automatically, without being asked, to every text you write or edit for GitHub: PR titles and descriptions, PR and issue comments, review comments and replies, issue bodies, validation steps and results, and commit messages. Read it before drafting and run it on the draft before posting. It changes prose only; commands, outputs, code, versions and link targets stay as they are. Preserve uncertainty, test limits and required redactions.
 - Use concise, imperative commit and pull-request titles that describe the behavior changed.
 - Keep each commit focused and make the pull-request description state what changed, why, risk, validation, and downstream impact.
 - Link relevant issues and cross-repository pull requests when behavior depends on coordinated changes.

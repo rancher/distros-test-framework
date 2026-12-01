@@ -126,6 +126,8 @@ type Matrix struct {
 type Limits struct {
 	URL           string `yaml:"url"`
 	MaxConcurrent int    `yaml:"maxConcurrent"`
+	// IdleMaxConcurrent, when above MaxConcurrent, is the limit while no other build runs on the controller.
+	IdleMaxConcurrent int `yaml:"idleMaxConcurrent"`
 
 	// Params override every job's params on this controller (Baler's legacy jobs run DTF from main).
 	Params map[string]string `yaml:"params"`

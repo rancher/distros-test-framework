@@ -71,6 +71,71 @@ func bedrockIdentity(ctx context.Context, sandbox string) (string, error) {
 	return text, nil
 }
 
+// signInTimeout bounds the wait for the person to approve the sign-in in the browser.
+const signInTimeout = 10 * time.Minute
+
+// signInAgain retries a triage once after a fresh Bedrock sign-in, as claude's awsAuthRefresh does.
+func signInAgain(triage releasebot.TriageFunc, login func(context.Context) error) releasebot.TriageFunc {
+	return func(ctx context.Context, req *releasebot.TriageRequest) (*releasebot.Verdict, error) {
+		v, triageErr := triage(ctx, req)
+		if !errors.Is(triageErr, releasebot.ErrSignInExpired) {
+			return v, triageErr
+		}
+
+		resources.LogLevel("info", "bedrock sign-in expired: signing in again (approve it in the browser)")
+		loginErr := login(ctx)
+		if loginErr != nil {
+			return nil, fmt.Errorf("%w (automatic sign-in failed: %w)", triageErr, loginErr)
+		}
+
+		return triage(ctx, req)
+	}
+}
+
+// loginGrace is how long a canceled sign-in gets to stop before its process group is killed.
+const loginGrace = 15 * time.Second
+
+// stopLoginContainer stops the sign-in container the wrapper names after its pid.
+var stopLoginContainer = func(pid int) {
+	ctx, cancel := context.WithTimeout(context.Background(), loginGrace)
+	defer cancel()
+
+	name := fmt.Sprintf("claude-sandbox-%d", pid)
+	_ = exec.CommandContext(ctx, "docker", "stop", "--time", "5", name).Run() //nolint:gosec // name built from a pid
+}
+
+// bedrockLogin runs the sandbox sign-in, which opens the page in the host's browser. Its output (the
+// code to confirm) goes to the captain's terminal only, never into the error a triage summary shows.
+func bedrockLogin(ctx context.Context, sandbox string) error {
+	ctx, cancel := context.WithTimeout(ctx, signInTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, sandbox, "bedrock", "login")
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	// the wrapper's docker run and its container outlive a killed wrapper: signal the whole group
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = loginGrace
+
+	loginErr := cmd.Run()
+	if ctx.Err() != nil && cmd.Process != nil {
+		stopLoginContainer(cmd.Process.Pid)
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("bedrock login not approved within %s: %w", signInTimeout, ctx.Err())
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("bedrock login canceled: %w", ctx.Err())
+	}
+	if loginErr != nil {
+		return fmt.Errorf("bedrock login: %w (its output is on the captain's terminal)", loginErr)
+	}
+
+	return nil
+}
+
 // runTriageBuild triages one build directly (no spool) and prints the verdict as JSON.
 func runTriageBuild(o *options) error {
 	// First: a build of a controller the broker's tools do not reach is refused, quick or full.

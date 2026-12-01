@@ -210,6 +210,10 @@ run (1016), and for `K3S September 2026 Patch Validation for v1.35.9+k3s1` only 
 ### Jenkins matrix
 
 `config/releasebot/matrix.yaml` lists controllers (URL + `maxConcurrent`) and job templates.
+A controller's optional `idleMaxConcurrent` (10 on Mower and Baler) raises its limit while no other
+build at all runs there (a person's included); while another bot's builds run there the CLI and bump
+runs drop to 4. Both are checked before a trigger, at most every 2 minutes; an unreadable list never
+raises the limit.
 Unknown keys are rejected when the matrix loads, so a typo such as `depends_on` fails instead of
 silently dropping a dependency.
 Each template runs once per RC of its product. In params:
@@ -665,9 +669,13 @@ $ ( set -a; . ~/.config/releasebot/releasebot.env; set +a; export CLAUDE_SANDBOX
   have dispatched workflows without following them (a dispatch failed part-way) or that left builds
   in unknown state stays saved too: check GitHub Actions, Qase and Jenkins, then remove the file.
 - **Triage.** `-triage-local` runs it in the same process, one at a time, with the captain's own
-  Bedrock sign-in. When the sign-in expires (8 hours by default) each failure says so and asks the
-  captain; after `claude-sandbox bedrock login --no-browser` the next one is triaged again, no
-  restart needed. Without `-triage-local` every failure asks the captain.
+  Bedrock sign-in. When the sign-in expires (8 hours by default) the triage runs
+  `claude-sandbox bedrock login`, which opens the sign-in page in the laptop's browser and shows the
+  code to confirm there on the captain's terminal (never in a summary), and retries once after the
+  captain approves it (as claude's `awsAuthRefresh` does); if the sign-in fails or
+  times out (10 minutes) that failure asks the captain and the next one tries again. A denied call
+  (budget used up) is not a sign-in problem: it asks the captain. Without `-triage-local` every
+  failure asks the captain.
 - **One captain at a time.** The run lives on that laptop. To hand a release over, interrupt it
   there with Ctrl-C (not `stop`: `stop` ends the plan, its pending jobs never start, also after a
   resume) and copy `cli-run.json` to the next captain, who starts it with `-resume`; never run it on
@@ -758,8 +766,8 @@ $ ( set -a; . ~/.config/releasebot/releasebot.env; set +a
   3.33.101-build20261120 (bumped again by rancher/rke2#11949 on release-1.34)". Several versions in
   that place, or an older or incomparable one, send the issue to a person at plan time and out of
   the job: the issue's old tag could still be on the node and match.
-- **Mower load.** At most 6 bump builds run at a time on Mower, 4 while another bot's builds run
-  there: every build the bot starts (any mode, any captain) gets the description `releasebot`, and
+- **Mower load.** At most 6 bump builds run at a time on Mower (10 while nothing else runs there),
+  4 while another bot's builds run there: every build the bot starts (any mode, any captain) gets the description `releasebot`, and
   only those count, not a person's builds (counted before a trigger, at most every 2 minutes, by
   job: a build of ours still in the queue does not hide another bot's).
 - **Accept first.** With `-dry-run=false` the bot prints the bump issues it found and starts

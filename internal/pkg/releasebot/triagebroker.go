@@ -609,6 +609,9 @@ func (c *ClaudeTriage) Triage(ctx context.Context, req *TriageRequest) (*Verdict
 // ErrModelAccess means the broker's model sign-in or budget fails every call until a person acts.
 var ErrModelAccess = errors.New("no model access")
 
+// ErrSignInExpired is the ErrModelAccess a fresh Bedrock sign-in fixes (sandbox exit 77).
+var ErrSignInExpired = fmt.Errorf("%w: the broker's Bedrock sign-in expired", ErrModelAccess)
+
 // modelAccessError maps the sandbox's sign-in exits (77 expired, 78 no profile, from the
 // claude-sandbox entrypoint) and a Bedrock denial, such as a paused budget, to ErrModelAccess.
 func modelAccessError(runErr error, stdout []byte) error {
@@ -617,8 +620,8 @@ func modelAccessError(runErr error, stdout []byte) error {
 	if exitErr, ok := errors.AsType[*exec.ExitError](runErr); ok {
 		switch exitErr.ExitCode() {
 		case 77:
-			return fmt.Errorf("%w: the broker's Bedrock sign-in expired; its user runs "+
-				"`claude-sandbox bedrock login --no-browser`, %s", ErrModelAccess, restart)
+			return fmt.Errorf("%w; its user runs `claude-sandbox bedrock login --no-browser`, %s",
+				ErrSignInExpired, restart)
 		case 78:
 			return fmt.Errorf("%w: the broker's sandbox has no Bedrock profile; its user sets it up "+
 				"(claude-sandbox SKILL.md, Bedrock provider), %s", ErrModelAccess, restart)

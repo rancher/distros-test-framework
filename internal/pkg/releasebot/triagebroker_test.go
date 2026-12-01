@@ -358,6 +358,10 @@ func TestClaudeTriageModelAccess(t *testing.T) {
 			c.want != "" && (!access || !strings.Contains(err.Error(), c.want)) {
 			t.Fatalf("%q: %v", c.body, err)
 		}
+		// only exit 77 is the one a fresh sign-in fixes
+		if errors.Is(err, ErrSignInExpired) != (c.body == "exit 77") {
+			t.Fatalf("%q: ErrSignInExpired = %v", c.body, errors.Is(err, ErrSignInExpired))
+		}
 	}
 }
 

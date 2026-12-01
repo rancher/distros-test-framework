@@ -380,6 +380,56 @@ func TestBusyLimit(t *testing.T) {
 	}
 }
 
+// ControllerLimit goes up to idle only while no other build runs (a person's included), and down to busy
+// while another bot's build runs; an unreadable list is never idle.
+func TestControllerLimitIdle(t *testing.T) {
+	ourJobs := []string{"/job/qa/job/rke2-validate/"}
+	ours := "https://mower/job/qa/job/rke2-validate/1/"
+	person := "https://mower/job/qa/job/someone-else/7/"
+	list := func(builds ...string) func(context.Context) ([]string, error) {
+		return func(context.Context) ([]string, error) { return builds, nil }
+	}
+	down := func(context.Context) ([]string, error) { return nil, errors.New("down") }
+
+	cases := []struct {
+		name     string
+		bot, all func(context.Context) ([]string, error)
+		want     int
+	}{
+		{"only ours run", list(ours), list(ours), 10},
+		{"a person's build runs", list(ours), list(ours, person), 6},
+		{"another bot's build runs", list(ours, person), list(ours, person), 4},
+		{"all builds unreadable", list(ours), down, 6},
+		{"bot builds unreadable", down, list(ours), 10},
+	}
+	for _, c := range cases {
+		if got := ControllerLimit(c.bot, c.all, ourJobs, 4, 10, time.Hour)("mower", 6, 1); got != c.want {
+			t.Fatalf("%s: limit %d, want %d", c.name, got, c.want)
+		}
+	}
+	if got := ControllerLimit(list(), list(), ourJobs, 4, 0, time.Hour)("mower", 6, 0); got != 6 {
+		t.Fatalf("no idle limit configured: limit %d, want 6", got)
+	}
+}
+
+// Scheduler.LimitFor may also raise the controller above MaxConcurrent (an idle controller).
+func TestSchedulerLimitForRaises(t *testing.T) {
+	b := &scriptBuilder{}
+	jobs := []JenkinsJob{
+		{Name: "a", Controller: "mower", Path: "a", Phase: 1}, {Name: "b", Controller: "mower", Path: "b", Phase: 1},
+		{Name: "c", Controller: "mower", Path: "c", Phase: 1},
+	}
+	s := &Scheduler{
+		Builders: map[string]Builder{"mower": b}, Limits: map[string]Limits{"mower": {MaxConcurrent: 1}},
+		Poll: time.Millisecond, LimitFor: func(string, int, int) int { return 3 },
+	}
+
+	out := s.Run(testContext(t), jobs)
+	if len(out) != 3 || b.peak != 3 {
+		t.Fatalf("outcomes %d, peak %d (want 3)", len(out), b.peak)
+	}
+}
+
 // Scheduler.LimitFor caps the controller below MaxConcurrent: with a limit of 1, jobs run one at a time.
 func TestSchedulerLimitFor(t *testing.T) {
 	b := &scriptBuilder{}

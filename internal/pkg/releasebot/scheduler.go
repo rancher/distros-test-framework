@@ -91,8 +91,8 @@ type Scheduler struct {
 	WatchLimit time.Duration
 	Now        func() time.Time
 
-	// LimitFor, when set, lowers a controller's MaxConcurrent before each trigger (ours: its slots in
-	// use), e.g. while other people's builds run there.
+	// LimitFor, when set, replaces a controller's MaxConcurrent before each trigger (ours: its slots in
+	// use): lower while other bots' builds run there, higher while nothing else does.
 	LimitFor func(controller string, configured, ours int) int
 
 	// TriggerBackoff (default 5m): after a trigger's outcome is unknown, no run triggers on that
@@ -456,7 +456,7 @@ func (s *Scheduler) startWhatFits(ctx context.Context, st *runState) bool {
 		}
 		limit := s.Limits[j.Controller].MaxConcurrent
 		if s.LimitFor != nil {
-			limit = min(limit, s.LimitFor(j.Controller, limit, s.Capacity.InUse(j.Controller)))
+			limit = s.LimitFor(j.Controller, limit, s.Capacity.InUse(j.Controller))
 		}
 		if !s.Capacity.acquire(j.Controller, limit) {
 			rest = append(rest, j)

@@ -3,6 +3,11 @@
 Before working in this repository, read and follow [AGENTS.md](AGENTS.md) in full.
 It is the shared baseline for all agents; this file does not replace or weaken it.
 
+Apply the `unslop` skill automatically to every text you write or edit for GitHub:
+PR titles and descriptions, PR and issue comments, reviews and replies, issue bodies,
+validation steps and results, and commit messages. Follow the writing rule in
+[AGENTS.md](AGENTS.md#commits-and-pull-requests).
+
 In particular, follow its [Code and Comments](AGENTS.md#code-and-comments) rules:
 
 - Separate logical steps with blank lines while keeping operations and their

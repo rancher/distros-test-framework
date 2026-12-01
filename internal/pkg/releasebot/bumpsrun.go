@@ -17,6 +17,15 @@ import (
 // RunningBuilds are the URLs of the bot's builds (described botMark, by any captain) running on the
 // controller now, each once: a person's build does not cap the bump batch.
 func (j *jenkins) RunningBuilds(ctx context.Context) ([]string, error) {
+	return j.runningBuilds(ctx, true)
+}
+
+// AllRunningBuilds are the URLs of every build running on the controller now, a person's included.
+func (j *jenkins) AllRunningBuilds(ctx context.Context) ([]string, error) {
+	return j.runningBuilds(ctx, false)
+}
+
+func (j *jenkins) runningBuilds(ctx context.Context, botOnly bool) ([]string, error) {
 	var c struct {
 		Computer []struct {
 			Executors       []executor `json:"executors"`
@@ -34,7 +43,7 @@ func (j *jenkins) RunningBuilds(ctx context.Context) ([]string, error) {
 	for _, node := range c.Computer {
 		for _, e := range append(node.Executors, node.OneOffExecutors...) {
 			if e.CurrentExecutable == nil || e.CurrentExecutable.URL == "" ||
-				!strings.HasPrefix(e.CurrentExecutable.Description, botMark) {
+				botOnly && !strings.HasPrefix(e.CurrentExecutable.Description, botMark) {
 				continue
 			}
 			if b := strings.TrimRight(e.CurrentExecutable.URL, "/") + "/"; !seen[b] {
@@ -59,29 +68,49 @@ type executor struct {
 func BusyLimit(
 	running func(context.Context) ([]string, error), ourJobs []string, busy int, ttl time.Duration,
 ) func(string, int, int) int {
+	return ControllerLimit(running, nil, ourJobs, busy, 0, ttl)
+}
+
+// ControllerLimit is the limit for our next build on a controller: idle (when above the configured one)
+// while no other build at all runs there (all lists every running build), busy while another bot's build
+// runs (bot lists those), else the configured one. Counts are cached for ttl; an unreadable count is never
+// idle and, for bot, is busy.
+func ControllerLimit(
+	bot, all func(context.Context) ([]string, error), ourJobs []string, busy, idle int, ttl time.Duration,
+) func(string, int, int) int {
 	var (
-		mu     sync.Mutex
-		at     time.Time
-		others = -1
+		mu                  sync.Mutex
+		at                  time.Time
+		botOthers, anyOther = -1, -1
 	)
+	count := func(list func(context.Context) ([]string, error), ours int) int {
+		if list == nil {
+			return -1
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		builds, listErr := list(ctx)
+		if listErr != nil {
+			return -1
+		}
+
+		return otherBuilds(builds, ourJobs, ours)
+	}
 
 	return func(_ string, configured, ours int) int {
 		mu.Lock()
 		defer mu.Unlock()
 
-		if others < 0 || time.Since(at) > ttl {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			builds, countErr := running(ctx)
-			cancel()
-
+		if at.IsZero() || time.Since(at) > ttl {
 			at = time.Now()
-			// unknown counts as busy
-			others = 1
-			if countErr == nil {
-				others = otherBuilds(builds, ourJobs, ours)
-			}
+			botOthers, anyOther = count(bot, ours), count(all, ours)
 		}
-		if others > 0 {
+		if idle > configured && anyOther == 0 {
+			return idle
+		}
+		// unknown counts as busy
+		if busy > 0 && botOthers != 0 {
 			return min(configured, busy)
 		}
 
@@ -189,7 +218,45 @@ func (a *App) ControllerBusyLimit(controller string, jobs []string, busy int) (f
 		ourJobs = append(ourJobs, strings.TrimPrefix(j.jobURL(path), j.BaseURL)+"/")
 	}
 
-	return BusyLimit(j.RunningBuilds, ourJobs, busy, 2*time.Minute), nil
+	idle := matrix.Controller[controller].IdleMaxConcurrent
+
+	return ControllerLimit(j.RunningBuilds, j.AllRunningBuilds, ourJobs, busy, idle, 2*time.Minute), nil
+}
+
+// ReleaseLimit is the release run's Scheduler.LimitFor: per controller, ControllerLimit with every matrix
+// job on it as ours (a controller without credentials keeps its configured limit).
+func (a *App) ReleaseLimit(busy int) (func(string, int, int) int, error) {
+	matrix, matrixErr := a.loadMatrix()
+	if matrixErr != nil {
+		return nil, matrixErr
+	}
+
+	paths := map[string][]string{}
+	for i := range matrix.Jobs {
+		job := &matrix.Jobs[i]
+		paths[job.Controller] = append(paths[job.Controller], job.Path)
+		if job.Baler != "" {
+			paths[balerController] = append(paths[balerController], job.Baler)
+		}
+	}
+
+	limits := map[string]func(string, int, int) int{}
+	for name, j := range a.controllerClients(matrix) {
+		ourJobs := make([]string, 0, len(paths[name]))
+		for _, path := range paths[name] {
+			ourJobs = append(ourJobs, strings.TrimPrefix(j.jobURL(path), j.BaseURL)+"/")
+		}
+		idle := matrix.Controller[name].IdleMaxConcurrent
+		limits[name] = ControllerLimit(j.RunningBuilds, j.AllRunningBuilds, ourJobs, busy, idle, 2*time.Minute)
+	}
+
+	return func(controller string, configured, ours int) int {
+		if limit, ok := limits[controller]; ok {
+			return limit(controller, configured, ours)
+		}
+
+		return configured
+	}, nil
 }
 
 // BuildParams are the parameters a build ran with.
