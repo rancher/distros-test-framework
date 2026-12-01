@@ -153,9 +153,8 @@ func (r *RancherDay1) RebootHost() {
 		Skip("host reboot not selected (runReboot=false)")
 	}
 	r.requireAPI()
-	// A reboot during Rancher's own chart installs leaves rancher-turtles pending, and Rancher then
-	// never starts CAPI: nodes get "503 CAPI not ready yet" when registering.
-	waitRancherApps("before the host reboot", "20m")
+	// Rancher never retries a chart a reboot leaves pending-*, so reboot only after its charts are idle.
+	waitRancherIdle("before the host reboot", rebootQuiet, "30m")
 	ips := append(append([]string{}, r.cluster.ServerIPs...), r.cluster.AgentIPs...)
 	boots := make(map[string]string, len(ips))
 	for _, ip := range ips {
@@ -195,7 +194,8 @@ func (r *RancherDay1) RebootHost() {
 	waitDeployment("rancher", "15m")
 	waitRancherWebhook()
 	waitCattleDeployments("15m")
-	waitRancherApps("after the host reboot", "15m")
+	waitRancherIdle("after the host reboot", 0, "15m")
+	r.waitDownstreamReady("after the host reboot")
 	Eventually(func() error {
 		_, err := r.api.ChannelReleases(context.Background(), r.Product)
 		return err
@@ -1258,10 +1258,15 @@ func waitCattleDeployments(timeout string) {
 	}, timeout, "15s").Should(Succeed(), "rancher deployments not ready")
 }
 
-// waitRancherApps waits until every catalog App is deployed and, when the turtles feature is on, the
-// rancher-turtles App runs the version Rancher expects; Rancher defers CAPI until then.
-func waitRancherApps(when, timeout string) {
+// rebootQuiet is how long Rancher must run no chart operation before the reboot. Rancher upgrades its
+// charts again minutes after install (e.g. when rancher-charts syncs), so one idle sample is not enough.
+const rebootQuiet = 3 * time.Minute
+
+// waitRancherIdle waits until every catalog App is deployed (rancher-turtles at the version Rancher defers
+// CAPI for) and no helm-operation pod runs, continuously for quiet.
+func waitRancherIdle(when string, quiet time.Duration, timeout string) {
 	var last string
+	var idleSince, stuckSince time.Time
 	Eventually(func(g Gomega) {
 		apps, err := rancherKubectl("get", "apps.catalog.cattle.io", "-A", "-o", "jsonpath={range .items[*]}"+
 			"{.metadata.namespace}/{.metadata.name}={.status.summary.state}@{.spec.chart.metadata.version}{\"\\n\"}{end}")
@@ -1272,10 +1277,84 @@ func waitRancherApps(when, timeout string) {
 		want, err := rancherKubectl("get", "settings.management.cattle.io", "rancher-turtles-version",
 			"--ignore-not-found", "-o", "jsonpath={.value}/{.default}")
 		g.Expect(err).NotTo(HaveOccurred())
-		pending := unsettledApps(apps, turtlesVersion(feature, want))
-		logChange(&last, "Waiting for Rancher's apps "+when, strings.Join(pending, " "))
-		g.Expect(pending).To(BeEmpty())
-	}, timeout, "15s").Should(Succeed(), "rancher apps not deployed %s", when)
+		pods, err := rancherKubectl("get", "pods", "-n", "cattle-system", "-o",
+			"jsonpath={range .items[*]}{.metadata.name}={.status.phase}{\"\\n\"}{end}")
+		g.Expect(err).NotTo(HaveOccurred())
+		unsettled, running := unsettledApps(apps, turtlesVersion(feature, want)), runningHelmOperations(pods)
+		busy := append(append([]string{}, unsettled...), running...)
+		logChange(&last, "Waiting for Rancher's charts to be idle "+when, strings.Join(busy, " "))
+		stuck := stuckReleases(unsettled, running)
+		now := time.Now()
+		if heldFor(&stuckSince, len(stuck) > 0, now) > stuckReleaseGrace {
+			StopTrying(fmt.Sprintf("rancher charts stuck %s with no helm-operation running; Rancher does not retry a "+
+				"pending-* release (pkg/catalogv2/system): %s", when, strings.Join(stuck, " "))).Now()
+		}
+		idle := heldFor(&idleSince, len(busy) == 0, now)
+		g.Expect(busy).To(BeEmpty())
+		g.Expect(idle).To(BeNumerically(">=", quiet), "charts idle for less than %s", quiet)
+	}, timeout, "15s").Should(Succeed(), "rancher charts not idle %s", when)
+}
+
+// heldFor returns how long cond has held at consecutive polls, tracking the start in since.
+func heldFor(since *time.Time, cond bool, now time.Time) time.Duration {
+	if !cond {
+		*since = time.Time{}
+		return -1
+	}
+	if since.IsZero() {
+		*since = now
+	}
+
+	return now.Sub(*since)
+}
+
+// stuckReleaseGrace lets a helm-operation pod get scheduled before a pending release counts as stuck.
+const stuckReleaseGrace = 5 * time.Minute
+
+// stuckReleases returns the pending-* Apps when no helm-operation is running that could finish them.
+func stuckReleases(unsettled, running []string) []string {
+	if len(running) > 0 {
+		return nil
+	}
+	var stuck []string
+	for _, app := range unsettled {
+		if _, rest, _ := strings.Cut(app, "="); strings.HasPrefix(rest, "pending-") {
+			stuck = append(stuck, app)
+		}
+	}
+
+	return stuck
+}
+
+// runningHelmOperations returns the "name=phase" lines of helm-operation pods that are still starting or running.
+func runningHelmOperations(pods string) []string {
+	var running []string
+	for _, line := range strings.Fields(pods) {
+		name, phase, _ := strings.Cut(line, "=")
+		if strings.HasPrefix(name, "helm-operation-") && (phase == "Pending" || phase == "Running") {
+			running = append(running, line)
+		}
+	}
+
+	return running
+}
+
+// waitDownstreamReady checks the custom and imported clusters that came up earlier reconnect to Rancher.
+func (r *RancherDay1) waitDownstreamReady(when string) {
+	ids := map[string]string{}
+	if r.customReady {
+		ids[day1CustomCluster] = r.customID
+	}
+	if r.importID != "" {
+		ids[day1ImportCluster] = r.importID
+	}
+	for name, id := range ids {
+		Eventually(func() (string, error) {
+			return rancherKubectl("get", "clusters.management.cattle.io", id,
+				"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+		}, "15m", "15s").Should(Equal("True"), "%s not Ready in rancher %s", name, when)
+		resources.LogLevel("info", "%s is Ready in rancher %s", name, when)
+	}
 }
 
 // turtlesVersion returns the rancher-turtles version Rancher waits for, or "" when the feature is off.

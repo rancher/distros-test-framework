@@ -189,3 +189,49 @@ echo "FAIL: $2: Expected exactly one rke2-upgrade (in prime registry) tag but go
 		t.Errorf("published version failed: out=%q err=%v", out, err)
 	}
 }
+
+func TestRunningHelmOperations(t *testing.T) {
+	pods := "helm-operation-a=Running\nhelm-operation-b=Unknown\nhelm-operation-c=Pending\n" +
+		"helm-operation-d=Succeeded\nrancher-57b559bfb5-x=Running\n"
+	got := runningHelmOperations(pods)
+	if want := []string{"helm-operation-a=Running", "helm-operation-c=Pending"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("runningHelmOperations = %q, want %q", got, want)
+	}
+}
+
+func TestStuckReleases(t *testing.T) {
+	unsettled := []string{
+		"cattle-fleet-system/fleet=pending-upgrade@111.0.1+up0.17.0",
+		"cattle-turtles-system/rancher-turtles missing (want v0.26.0)",
+		"cattle-system/rancher-scc=failed@1.0.0",
+	}
+	if got := stuckReleases(unsettled, []string{"helm-operation-a=Running"}); got != nil {
+		t.Errorf("a running helm-operation may still finish the release, got %q", got)
+	}
+	got := stuckReleases(unsettled, nil)
+	if want := unsettled[:1]; !reflect.DeepEqual(got, want) {
+		t.Errorf("stuckReleases = %q, want %q", got, want)
+	}
+}
+
+// The pre-reboot wait needs the charts idle for a whole period: a chart upgrade in between restarts the clock.
+func TestHeldFor(t *testing.T) {
+	var since time.Time
+	t0 := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
+	steps := []struct {
+		cond bool
+		at   time.Duration
+		want time.Duration
+	}{
+		{true, 0, 0},
+		{true, 2 * time.Minute, 2 * time.Minute},
+		{false, 3 * time.Minute, -1}, // e.g. rancher-charts synced and an upgrade started
+		{true, 4 * time.Minute, 0},
+		{true, 7 * time.Minute, 3 * time.Minute},
+	}
+	for i, s := range steps {
+		if got := heldFor(&since, s.cond, t0.Add(s.at)); got != s.want {
+			t.Errorf("step %d: heldFor = %s, want %s", i, got, s.want)
+		}
+	}
+}

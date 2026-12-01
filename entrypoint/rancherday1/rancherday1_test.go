@@ -63,8 +63,6 @@ var _ = Describe("Test Rancher Day-1 Operations:", Ordered, ContinueOnFailure, f
 		day1.ConnectRancher()
 	})
 
-	It(specReboot, func() { day1.RebootHost() })
-
 	It(specKDMSource, func() {
 		day1.CheckKDMSource()
 	})
@@ -86,6 +84,9 @@ var _ = Describe("Test Rancher Day-1 Operations:", Ordered, ContinueOnFailure, f
 	})
 
 	It(specUpgrade, func() { day1.UpgradeImported() })
+
+	// Last, so the reboot meets a settled Rancher and also checks the downstream clusters reconnect.
+	It(specReboot, func() { day1.RebootHost() })
 })
 
 var _ = AfterEach(func() {
