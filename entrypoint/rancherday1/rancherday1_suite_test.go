@@ -171,8 +171,11 @@ func checkReleaseArtifacts(version string) {
 		return
 	}
 	script := filepath.Join(resources.BasePath(), "scripts", "release_checks.sh")
-	out, err := testcase.CheckReleaseArtifacts(script, version, 15*time.Minute)
-	resources.LogLevel("info", "Release artifact checks for %s:\n%s", version, strings.TrimSpace(out))
+	// The host nodes install INSTALL_VERSION from RPMs on RHEL/SLES 16, so their repository is checked too.
+	rpmTargets := testcase.RPMTargets(cfg.Product, cfg.NodeOS, cfg.Arch, os.Getenv("INSTALL_METHOD"))
+	out, err := testcase.CheckReleaseArtifacts(script, version, rpmTargets, 15*time.Minute)
+	resources.LogLevel("info", "Release artifact checks for %s (RPM targets %q):\n%s", version, rpmTargets,
+		strings.TrimSpace(out))
 	if err != nil {
 		resources.LogLevel("error", "release artifacts for %s are incomplete (%v); "+
 			"see the FAILURE SUMMARY above, or set RELEASE_CHECKS=false to skip\n", version, err)

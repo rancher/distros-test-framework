@@ -49,9 +49,9 @@ RUN mkdir -p /root/.ssh && \
     mkdir -p /root/.aws
 
 # rancherday1 only: headless browser for internal/pkg/ui (fonts so dashboard text renders)
-# and skopeo for the scripts/release_checks.sh registry checks.
+# and skopeo, gnupg and xmllint for the scripts/release_checks.sh registry and RPM checks.
 ARG CHROMIUM=false
-RUN if [ "$CHROMIUM" = true ]; then apk add --no-cache chromium ttf-freefont skopeo; fi
+RUN if [ "$CHROMIUM" = true ]; then apk add --no-cache chromium ttf-freefont skopeo gnupg libxml2-utils; fi
 
 # Install Ansible and required collections/packages
 RUN pip3 install --break-system-packages ansible kubernetes && \

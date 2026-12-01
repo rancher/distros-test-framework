@@ -1166,11 +1166,51 @@ func onNode(ip, cmd string, timeout time.Duration) (string, error) {
 
 // CheckReleaseArtifacts runs release_checks.sh for version before any infrastructure is created. It checks
 // the GitHub assets, Docker Hub images and Prime registry: PRIME_RC_REGISTRY for an RC, registry.rancher.com for GA.
-func CheckReleaseArtifacts(script, version string, timeout time.Duration) (string, error) {
+// A non-empty rpmTargets (see RPMTargets) also checks those signed RPM repositories.
+func CheckReleaseArtifacts(script, version, rpmTargets string, timeout time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	return resources.RunHostArgsCombinedContext(ctx, "sh", script, "-v", version)
+	return resources.RunHostArgsCombinedContext(ctx, "env", "RPM_TARGETS="+rpmTargets, "sh", script, "-v", version)
+}
+
+// RPMTargets returns the RPM repository ("distro/arch") the rke2 installer reads on nodeOS, or "" when it
+// installs the tarball. It mirrors rke2 install.sh: rpm by default on RHEL-family and SLES 16, tar elsewhere.
+func RPMTargets(product, nodeOS, arch, installMethod string) string {
+	method := strings.ToLower(strings.TrimSpace(installMethod))
+	if product != "rke2" || method == "tar" {
+		return ""
+	}
+	name := strings.ToLower(strings.TrimSpace(nodeOS))
+	major := strings.TrimLeft(name, "abcdefghijklmnopqrstuvwxyz-_")
+	var infix string
+	var rpmByDefault bool
+	switch {
+	case strings.HasPrefix(name, "sles"):
+		infix, rpmByDefault = "slemicro", strings.HasPrefix(major, "16")
+	case strings.Contains(name, "micro") && strings.HasPrefix(name, "sl"):
+		infix = "slemicro"
+	case strings.HasPrefix(name, "opensuse"), strings.HasPrefix(name, "microos"):
+		infix = "microos"
+	case strings.HasPrefix(name, "rhel"), strings.HasPrefix(name, "rocky"), strings.HasPrefix(name, "centos"),
+		strings.HasPrefix(name, "oracle"), strings.HasPrefix(name, "alma"), strings.HasPrefix(name, "amazon"):
+		major, _, _ = strings.Cut(major, ".")
+		if major != "7" && major != "8" && major != "9" && major != "10" {
+			major = "8" // install.sh falls back to centos/8, e.g. for Amazon Linux 2023
+		}
+		infix, rpmByDefault = "centos/"+major, true
+	default:
+		return ""
+	}
+	if method != "rpm" && !rpmByDefault {
+		return ""
+	}
+	rpmArch := "x86_64"
+	if a := strings.ToLower(arch); a == "arm64" || a == "aarch64" {
+		rpmArch = "aarch64"
+	}
+
+	return infix + "/" + rpmArch
 }
 
 // registerTimeout bounds system-agent-install.sh, whose retry loops otherwise wait for Rancher for hours.

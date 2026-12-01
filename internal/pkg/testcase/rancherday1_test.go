@@ -173,6 +173,7 @@ func TestCheckReleaseArtifacts(t *testing.T) {
 	script := filepath.Join(dir, "release_checks.sh")
 	// Stands in for release_checks.sh: fails like a missing upgrade image unless given the GA version.
 	body := `[ "$1" = -v ] || exit 9
+if [ -n "$RPM_TARGETS" ]; then echo "FAIL: $2: RPM repository or RPM verification failed for $RPM_TARGETS."; exit 1; fi
 if [ "$2" = v1.37.2+rke2r1 ]; then echo "PASS: rke2-upgrade"; exit 0; fi
 echo "FAIL: $2: Expected exactly one rke2-upgrade (in prime registry) tag but got 0."; exit 1
 `
@@ -180,13 +181,38 @@ echo "FAIL: $2: Expected exactly one rke2-upgrade (in prime registry) tag but go
 		t.Fatal(err)
 	}
 
-	out, err := CheckReleaseArtifacts(script, "v1.37.3-rc2+rke2r1", time.Minute)
+	out, err := CheckReleaseArtifacts(script, "v1.37.3-rc2+rke2r1", "", time.Minute)
 	if err == nil || !strings.Contains(out, "FAIL: v1.37.3-rc2+rke2r1: Expected exactly one rke2-upgrade") {
 		t.Errorf("missing artifact not reported: out=%q err=%v", out, err)
 	}
-	out, err = CheckReleaseArtifacts(script, "v1.37.2+rke2r1", time.Minute)
+	out, err = CheckReleaseArtifacts(script, "v1.37.2+rke2r1", "", time.Minute)
 	if err != nil || !strings.Contains(out, "PASS") {
 		t.Errorf("published version failed: out=%q err=%v", out, err)
+	}
+	out, err = CheckReleaseArtifacts(script, "v1.37.2+rke2r1", "slemicro/x86_64", time.Minute)
+	if err == nil || !strings.Contains(out, "failed for slemicro/x86_64") {
+		t.Errorf("RPM targets not passed to the script: out=%q err=%v", out, err)
+	}
+}
+
+func TestRPMTargets(t *testing.T) {
+	for _, c := range []struct{ product, nodeOS, arch, method, want string }{
+		{"rke2", "sles16", "amd64", "", "slemicro/x86_64"}, // archive "137 keep reboot": rpm by default
+		{"rke2", "sles16", "arm64", "", "slemicro/aarch64"},
+		{"rke2", "sles15", "amd64", "", ""}, // install.sh uses the tarball on SLES 15 by default
+		{"rke2", "sles15", "amd64", "rpm", "slemicro/x86_64"},
+		{"rke2", "slemicro", "amd64", "rpm", "slemicro/x86_64"},
+		{"rke2", "rhel9", "amd64", "", "centos/9/x86_64"},
+		{"rke2", "rhel10", "amd64", "", "centos/10/x86_64"},
+		{"rke2", "rocky8", "arm64", "", "centos/8/aarch64"},
+		{"rke2", "amazon2023", "amd64", "", "centos/8/x86_64"},
+		{"rke2", "rhel9", "amd64", "tar", ""},
+		{"rke2", "ubuntu", "amd64", "", ""},
+		{"k3s", "sles16", "amd64", "", ""},
+	} {
+		if got := RPMTargets(c.product, c.nodeOS, c.arch, c.method); got != c.want {
+			t.Errorf("RPMTargets(%q, %q, %q, %q) = %q, want %q", c.product, c.nodeOS, c.arch, c.method, got, c.want)
+		}
 	}
 }
 

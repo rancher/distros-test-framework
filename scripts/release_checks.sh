@@ -26,6 +26,7 @@ do
             -v: version to test. Ex: v1.31.6-rc1+rke2r1,v1.31.6-rc1+k3s1,v1.31.5+rke2r1
             -l: Prime-only/LTS RKE2 version to test (index, registry and RPMs). Ex: v1.32.13-rc1+rke2r3
             LTS_RPM_TARGETS: comma-separated RPM targets; default slemicro/x86_64.
+            RPM_TARGETS: optional with -v for RKE2: also verify these public RPM repositories (e.g. slemicro/x86_64).
             LTS_ARTIFACT_BASE_URL: private HTTPS artifact root; required for -l.
             PRIME_RC_REGISTRY: private docker:// registry/namespace; required for RCs.
             -p: page size for curl commands to fetch data from docker hub or github. Default is 200.
@@ -487,7 +488,8 @@ lts_select_repository () {
 
     # Return base/channel to the caller so the common repository uses the same channel.
     for channel in $channels; do
-        for suffix in prime/ ''; do
+        for suffix in $rpm_suffixes; do
+            [ "$suffix" = plain ] && suffix=''
             base="$host/rke2/$channel/$minor/$1/$suffix"
             if lts_repository "$base" lts/repo; then
                 package="/*[local-name()='metadata']/*[local-name()='package'][(*[local-name()='name']='rke2-agent' or *[local-name()='name']='rke2-common' or *[local-name()='name']='rke2-server') and *[local-name()='arch']='$repo_arch' and *[local-name()='version']/@ver='$rpm_version']"
@@ -511,15 +513,14 @@ lts_select_repository () {
     return 1
 }
 
-verify_lts_artifacts () (
-    printf '%s\n' "$VERSION" | grep -Eq '^v1\.[0-9]+\.[0-9]+(-rc[0-9]+)?\+rke2r[0-9]+$' || {
-        echo "Invalid RKE2 LTS release tag: $VERSION" >&2
-        return 1
-    }
-    targets=${LTS_RPM_TARGETS:-slemicro/x86_64}
+# rpm_setup validates the RPM targets and tools, and picks the repository host and channels for VERSION.
+# $2 lists the repository suffixes to try in order; "plain" is the repository without a suffix.
+rpm_setup () {
+    targets=$1
+    rpm_suffixes=$2
     target_pattern='(slemicro|microos|centos/(7|8|9|10))/(x86_64|aarch64)'
     printf '%s\n' "$targets" | grep -Eq "^$target_pattern(,$target_pattern)*$" || {
-        echo "Invalid LTS_RPM_TARGETS: $targets" >&2
+        echo "Invalid RPM targets: $targets" >&2
         return 1
     }
     for tool in curl xmllint gpg gpgv gzip; do
@@ -531,18 +532,19 @@ verify_lts_artifacts () (
 
     host=https://rpm.rancher.io
     channels='latest stable'
-    index="${LTS_ARTIFACT_BASE_URL%/}/"
     case "$VERSION" in
         *-rc*)
             host=https://rpm-testing.rancher.io
             channels=testing
-            index="${LTS_ARTIFACT_BASE_URL%/}/index-prerelease.html"
             ;;
     esac
     minor=$(printf '%s' "${VERSION#v}" | cut -d. -f1,2)
     rpm_version=$(printf '%s' "${VERSION#v}" | tr '+-' '~~')
     mkdir -m 700 -p lts || return 1
-    lts_verify_index "$index" || return 1
+}
+
+# rpm_verify_targets checks each target's signed repository, the rke2 RPMs of VERSION and the rke2-selinux policy.
+rpm_verify_targets () {
     lts_download "$host/public.key" lts/public.key || return 1
     gpg --homedir "$WORK_DIR/lts" --batch --yes --dearmor --output lts/keyring.gpg lts/public.key || return 1
     printf '%s\n' "$targets" | tr ',' '\n' | sort -u > lts/targets
@@ -567,8 +569,36 @@ verify_lts_artifacts () (
         lts_rpm "$common" lts/common "$latest" || return 1
         printf '%s\n' "$channel/$distro" >> lts/common-checked
     done < lts/targets
+}
+
+verify_lts_artifacts () (
+    printf '%s\n' "$VERSION" | grep -Eq '^v1\.[0-9]+\.[0-9]+(-rc[0-9]+)?\+rke2r[0-9]+$' || {
+        echo "Invalid RKE2 LTS release tag: $VERSION" >&2
+        return 1
+    }
+    rpm_setup "${LTS_RPM_TARGETS:-slemicro/x86_64}" "prime/ plain" || return 1
+    index="${LTS_ARTIFACT_BASE_URL%/}/"
+    case "$VERSION" in
+        *-rc*) index="${LTS_ARTIFACT_BASE_URL%/}/index-prerelease.html" ;;
+    esac
+    lts_verify_index "$index" || return 1
+    rpm_verify_targets || return 1
     echo "PASS: requested LTS artifact checks. Installation and tarball payload integrity were not tested."
 )
+
+# verify_rpm_repositories checks the public RKE2 RPM repositories in RPM_TARGETS, the same way the
+# installer reads them; a stale or wrongly signed repomd.xml fails here instead of on the nodes.
+verify_rpm_repositories () {
+    printf '\n==== VERIFY RPM REPOSITORIES FOR Product: %s Version: %s Targets: %s ====\n' "$PRODUCT" "$VERSION" "$RPM_TARGETS"
+    # Public installers read the repository without the prime/ suffix.
+    if (rpm_setup "$RPM_TARGETS" plain && rpm_verify_targets) 2> "$WORK_DIR/rpm-errors"; then
+        cat "$WORK_DIR/rpm-errors" >&2
+        echo "PASS: RPM repositories and RPMs for ${RPM_TARGETS}."
+    else
+        echo "FAIL: ${VERSION}: RPM repository or RPM verification failed for ${RPM_TARGETS}." | tee -a "$FAILURE_FILE"
+        tee -a "$FAILURE_FILE" < "$WORK_DIR/rpm-errors" >&2
+    fi
+}
 
 verify_lts () {
     if verify_lts_artifacts 2> "$WORK_DIR/lts-errors"; then
@@ -614,6 +644,9 @@ run_checks () (
                 verify_rke2_packaging
                 verify_release_asset_count_rke2
                 verify_asset_count_rke2_packaging
+                if [ -n "${RPM_TARGETS:-}" ]; then
+                    verify_rpm_repositories
+                fi
             else
                 verify_release_asset_count_k3s
             fi

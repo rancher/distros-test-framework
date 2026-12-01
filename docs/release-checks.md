@@ -25,6 +25,7 @@ forks), or export the same environment variables locally from private configurat
 | --- | --- | --- |
 | `LTS_ARTIFACT_BASE_URL` | All `-l` checks | `https://<artifact-host>`; root containing the index and `rke2/` |
 | `PRIME_RC_REGISTRY` | Any RC, with `-v` or `-l` | `docker://<registry-host>/<namespace>` |
+| `RPM_TARGETS` | Optional, `-v` RKE2 only | Comma-separated `slemicro/x86_64`, `centos/9/aarch64`, …: also verify the public signed RPM repository (without `prime/`) and the `rke2-*` and `rke2-selinux` RPMs, as the installer reads them. Catches a stale or wrongly signed `repomd.xml` |
 
 Use the endpoints supplied by the release publisher. There are no embedded
 private defaults; missing or invalid configuration fails before checking that
