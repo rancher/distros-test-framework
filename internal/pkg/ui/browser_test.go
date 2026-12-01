@@ -107,6 +107,12 @@ else { setTimeout(() => { document.getElementById('t').innerText = 'Kubernetes V
 const n = Number(sessionStorage.getItem('e') || 0) + 1; sessionStorage.setItem('e', n);
 document.getElementById('t').innerText = n === 1 ? 'HTTP Error 404:\n{"data":""}\nHome' : 'Clusters local';
 </script></body></html>`))
+		case "/stall-once":
+			// The first load stays a half-rendered shell with no error, as in archive 20 after the reboot.
+			_, _ = w.Write([]byte(`<html><body><div id="t"></div><script>
+const n = Number(sessionStorage.getItem('s') || 0) + 1; sessionStorage.setItem('s', n);
+document.getElementById('t').innerText = n === 1 ? 'Cloud Credentials Providers' : 'Clusters local';
+</script></body></html>`))
 		case "/error-always":
 			_, _ = w.Write([]byte(`<html><body>HTTP Error 404:<br>{"data":""}<br>Home</body></html>`))
 		case "/loads":
@@ -341,5 +347,27 @@ func TestBrowserOpenReloadsSameFragmentURL(t *testing.T) {
 		if err = b.Open("/loads#basic", want, 15*time.Second); err != nil {
 			t.Fatalf("Open did not load the page again: %v", err)
 		}
+	}
+}
+
+// A page that never finishes rendering (no error shown) must be reloaded after stallReload.
+func TestBrowserOpenReloadsStalledPage(t *testing.T) {
+	requireChrome(t)
+	srv, spki, _ := testServer(t)
+	defer srv.Close()
+
+	b, err := New(Options{BaseURL: srv.URL, TrustedSPKI: spki, ArtifactsDir: t.TempDir(), WelcomeWait: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	b.stallReload = 2 * time.Second
+
+	if err = b.Open("/stall-once", "local", 20*time.Second); err != nil {
+		t.Fatalf("Open must reload a stalled page: %v", err)
+	}
+	err = b.Open("/loads", "never shown", 8*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "page never showed the text; reloaded") {
+		t.Fatalf("a page that never shows the text must be reported with its reloads, got %v", err)
 	}
 }

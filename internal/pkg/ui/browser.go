@@ -32,6 +32,7 @@ type Browser struct {
 	dir     string
 
 	welcomeWait time.Duration
+	stallReload time.Duration // reload a page still missing its text this long after loading
 
 	mu          sync.Mutex
 	secrets     []string
@@ -74,6 +75,7 @@ func New(opts Options) (*Browser, error) {
 		baseURL:     strings.TrimRight(opts.BaseURL, "/"),
 		dir:         opts.ArtifactsDir,
 		welcomeWait: opts.WelcomeWait,
+		stallReload: defaultStallReload,
 	}
 	if b.welcomeWait == 0 {
 		b.welcomeWait = defaultWelcomeWait
@@ -128,6 +130,10 @@ const errorPageJS = `(() => { const t = (document.body && document.body.innerTex
 
 // errorPageRetry is the pause before reloading an error page, so a restarting Rancher isn't hammered.
 const errorPageRetry = 5 * time.Second
+
+// defaultStallReload: a dashboard tab opened while Rancher restarts can also stay a half-rendered shell
+// with no error; healthy pages show their text within seconds.
+const defaultStallReload = time.Minute
 
 // Open loads path (relative to the base URL) fresh and waits until the page shows waitText,
 // reloading while the dashboard shows its error page.
@@ -267,10 +273,12 @@ func (b *Browser) SaveConsole(name string) (string, error) {
 
 // navigatedAway reports Chrome losing the page's JS context to a redirect or reload during a wait;
 // the dashboard does this on load, so the wait just restarts on the new page.
-// waitShown polls stateJS until it returns "ok", across navigations, reloading while it returns an error page.
+// waitShown polls stateJS until it returns "ok", across navigations; it reloads on an error page, or
+// when the page hasn't shown the text stallReload after loading.
 func (b *Browser) waitShown(stateJS string, deadline time.Time, err error) error {
 	var errorPage string
 	reloads := 0
+	loaded := time.Now()
 	for err == nil || navigatedAway(err) {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -285,16 +293,23 @@ func (b *Browser) waitShown(stateJS string, deadline time.Time, err error) error
 		case "ok":
 			return nil
 		case "":
-			time.Sleep(time.Second)
+			if time.Since(loaded) < b.stallReload {
+				time.Sleep(time.Second)
+				continue
+			}
 		default:
 			errorPage = state
 			time.Sleep(min(errorPageRetry, time.Until(deadline)))
-			reloads++
-			err = b.run(max(time.Until(deadline), time.Second), chromedp.Reload())
 		}
+		reloads++
+		loaded = time.Now()
+		err = b.run(max(time.Until(deadline), time.Second), chromedp.Reload())
 	}
-	if errorPage != "" {
+	switch {
+	case errorPage != "":
 		return fmt.Errorf("%w (dashboard showed %q; reloaded %d times)", err, errorPage, reloads)
+	case reloads > 0:
+		return fmt.Errorf("%w (page never showed the text; reloaded %d times)", err, reloads)
 	}
 
 	return err
