@@ -28,7 +28,7 @@ do
             LTS_RPM_TARGETS: comma-separated RPM targets; default slemicro/x86_64.
             RPM_TARGETS: optional with -v for RKE2: also verify these public RPM repositories (e.g. slemicro/x86_64).
             LTS_ARTIFACT_BASE_URL: private HTTPS artifact root; required for -l.
-            PRIME_RC_REGISTRY: private docker:// registry/namespace; required for RCs.
+            PRIME_RC_REGISTRY: optional docker:// registry/namespace for RCs; default docker://stgregistry.suse.com/rancher.
             -p: page size for curl commands to fetch data from docker hub or github. Default is 200.
             -h: help - usage is displayed
             "
@@ -270,7 +270,8 @@ verify_rke2_packaging () {
 
 set_url() { 
     if echo "${VERSION_PREFIX}" | grep -q "rc"; then
-        PRIME_URL="${PRIME_RC_REGISTRY%/}"
+        PRIME_URL="${PRIME_RC_REGISTRY:-docker://stgregistry.suse.com/rancher}"
+        PRIME_URL="${PRIME_URL%/}"
     else 
         PRIME_URL="docker://registry.rancher.com/rancher" 
     fi
@@ -632,9 +633,12 @@ run_checks () (
         if [ "${LTS}" = "true" ]; then
             require_endpoint LTS_ARTIFACT_BASE_URL "${LTS_ARTIFACT_BASE_URL}" https || exit 1
         fi
-        case "$VERSION_PREFIX" in
-            *rc*) require_endpoint PRIME_RC_REGISTRY "${PRIME_RC_REGISTRY}" docker || exit 1 ;;
-        esac
+        # An RC uses the staging registry in set_url unless PRIME_RC_REGISTRY overrides it.
+        if [ -n "${PRIME_RC_REGISTRY:-}" ]; then
+            case "$VERSION_PREFIX" in
+                *rc*) require_endpoint PRIME_RC_REGISTRY "${PRIME_RC_REGISTRY}" docker || exit 1 ;;
+            esac
+        fi
 
         if [ "${LTS}" = "false" ]; then
             verify_system_agent_installers
