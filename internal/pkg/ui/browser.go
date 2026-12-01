@@ -16,6 +16,7 @@ import (
 	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
+	"github.com/chromedp/chromedp/kb"
 )
 
 // DropdownMenuItems matches vue-select options, the widget behind Rancher's version dropdowns.
@@ -192,6 +193,18 @@ func (b *Browser) DropdownOptions(selector, highlight string, timeout time.Durat
 	}
 
 	return options, nil
+}
+
+// CloseDropdown closes an open vue-select menu and waits until no menu is left.
+func (b *Browser) CloseDropdown(timeout time.Duration) error {
+	// vue-select closes when its search input loses focus; Escape alone only clears the search.
+	if err := b.run(timeout, chromedp.KeyEvent(kb.Escape),
+		chromedp.Evaluate(`document.activeElement && document.activeElement.blur()`, nil),
+		chromedp.WaitNotPresent(DropdownMenuItems, chromedp.ByQuery)); err != nil {
+		return fmt.Errorf("close dropdown: %w", err)
+	}
+
+	return nil
 }
 
 // Screenshot saves the visible page as NN-name.png unless the page shows a registered secret.

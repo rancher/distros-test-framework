@@ -653,6 +653,7 @@ func (r *RancherDay1) saveNodeDebug(save func(name, out string, err error)) {
 		// Rancher upgrades imported clusters with system-upgrade-controller plans.
 		"upgrade-plans.yaml": kubectl + " get plans.upgrade.cattle.io -A -o yaml",
 		"upgrade-jobs.txt":   kubectl + " get jobs -n cattle-system -o wide",
+		"upgrade-pods.txt":   kubectl + " describe pods -n cattle-system -l upgrade.cattle.io/plan",
 		"suc.log":            kubectl + " logs -n cattle-system deploy/system-upgrade-controller --tail=300",
 	}
 	for label, ip := range map[string]string{"custom": r.customKubectlIP, "import": r.importKubectlIP} {
@@ -838,6 +839,8 @@ func (r *RancherDay1) checkDropdown(path, selector, label, want string) {
 	shot, err := r.browser.Screenshot(label + "-dropdown-" + want)
 	Expect(err).NotTo(HaveOccurred())
 	resources.LogLevel("info", "%s dropdown (%s): %v", label, shot, options)
+	// Reopening the same #basic URL doesn't reload, so a menu left open covers the next field.
+	Expect(r.browser.CloseDropdown(10 * time.Second)).To(Succeed())
 	Expect(options).To(ContainElement(ContainSubstring(want)), "%s dropdown is missing %s", label, want)
 }
 
@@ -941,8 +944,19 @@ func (r *RancherDay1) createNodes(suffixes ...string) (ips, privateIPs []string)
 
 func (r *RancherDay1) waitClusterVersion(name, id, kubectlIP, version string, nodes int, timeout string) {
 	var last string
+	var pullSince time.Time
 	what := fmt.Sprintf("Waiting for %s on %s (%d nodes)", name, version, nodes)
 	Eventually(func(g Gomega) {
+		pulls := r.upgradeImagePullFailures(kubectlIP)
+		switch {
+		case len(pulls) == 0:
+			pullSince = time.Time{}
+		case pullSince.IsZero():
+			pullSince = time.Now()
+		case time.Since(pullSince) > upgradePullGrace:
+			StopTrying(fmt.Sprintf("%s upgrade pods cannot pull their image for %s:\n%s",
+				name, upgradePullGrace, strings.Join(pulls, "\n"))).Now()
+		}
 		ready, err := rancherKubectl("get", "clusters.provisioning.cattle.io", "-n", rancher.FleetNamespace, name,
 			"-o", "jsonpath={.status.ready}")
 		g.Expect(err).NotTo(HaveOccurred())
@@ -960,6 +974,57 @@ func (r *RancherDay1) waitClusterVersion(name, id, kubectlIP, version string, no
 		g.Expect(checkNodes(kubelets, version, nodes)).To(Succeed(), "%s nodes", name)
 	}, timeout, "20s").Should(Succeed(), "%s did not become ready on %s", name, version)
 	resources.LogLevel("info", "%s is ready on %s with %d nodes", name, version, nodes)
+}
+
+// upgradePullGrace lets a transient registry error recover before a missing upgrade image fails the wait.
+const upgradePullGrace = 5 * time.Minute
+
+// upgradeImagePullFailures lists the downstream SUC upgrade pods stuck pulling their image; errors count as none.
+func (r *RancherDay1) upgradeImagePullFailures(kubectlIP string) []string {
+	out, err := onNode(kubectlIP, downstreamKubectl(r.Product)+
+		" get pods -n cattle-system -l upgrade.cattle.io/plan -o json", time.Minute)
+	if err != nil {
+		return nil
+	}
+	pulls, err := imagePullFailures(out)
+	if err != nil {
+		resources.LogLevel("debug", "parse upgrade pods: %v", err)
+	}
+
+	return pulls
+}
+
+// imagePullFailures returns "pod: image: reason: message" for containers waiting on an image pull.
+func imagePullFailures(podsJSON string) ([]string, error) {
+	type status struct {
+		Image string `json:"image"`
+		State struct {
+			Waiting struct{ Reason, Message string } `json:"waiting"`
+		} `json:"state"`
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct{ Name string } `json:"metadata"`
+			Status   struct {
+				Init       []status `json:"initContainerStatuses"`
+				Containers []status `json:"containerStatuses"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(podsJSON), &list); err != nil {
+		return nil, err
+	}
+	var pulls []string
+	for _, pod := range list.Items {
+		for _, c := range append(pod.Status.Init, pod.Status.Containers...) {
+			switch w := c.State.Waiting; w.Reason {
+			case "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull":
+				pulls = append(pulls, fmt.Sprintf("%s: %s: %s: %s", pod.Metadata.Name, c.Image, w.Reason, w.Message))
+			}
+		}
+	}
+
+	return pulls, nil
 }
 
 // agentPathReport shows how rancher-system-agent resolves the plan's bare `k3s`/`rke2` command.
@@ -1235,7 +1300,7 @@ func unsettledApps(apps, wantTurtles string) []string {
 			pending = append(pending, line)
 			continue
 		}
-		if ref == turtles {
+		if ref == turtles && wantTurtles != "" {
 			turtlesOK = version == wantTurtles
 			if !turtlesOK {
 				pending = append(pending, line+" (want "+wantTurtles+")")

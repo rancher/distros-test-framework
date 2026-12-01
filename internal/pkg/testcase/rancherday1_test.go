@@ -129,6 +129,8 @@ func TestUnsettledApps(t *testing.T) {
 			[]string{"cattle-turtles-system/rancher-turtles=deployed@v0.25.0 (want v0.26.0)"},
 		},
 		{"turtles ready", apps + "cattle-turtles-system/rancher-turtles=deployed@v0.26.0\n", "v0.26.0", nil},
+		{"turtles present, no version expected",
+			apps + "cattle-turtles-system/rancher-turtles=deployed@111.0.0+up0.28.0\n", "", nil},
 		{
 			"other app failed", apps + "cattle-system/rancher-scc=failed@1.0.0\n", "",
 			[]string{"cattle-system/rancher-scc=failed@1.0.0"},
@@ -137,5 +139,27 @@ func TestUnsettledApps(t *testing.T) {
 		if got := unsettledApps(c.apps, c.want); !reflect.DeepEqual(got, c.pending) {
 			t.Errorf("%s: unsettledApps = %q, want %q", c.name, got, c.pending)
 		}
+	}
+}
+
+func TestImagePullFailures(t *testing.T) {
+	pods := `{"items":[
+	 {"metadata":{"name":"apply-rke2-master-plan-on-n1"},"status":{
+	   "initContainerStatuses":[{"image":"rancher/kubectl:v1.37","state":{"terminated":{}}}],
+	   "containerStatuses":[{"image":"stgregistry.suse.com/rancher/rke2-upgrade:v1.37.3-rc2-rke2r1",
+	     "state":{"waiting":{"reason":"ImagePullBackOff","message":"Back-off pulling image"}}}]}},
+	 {"metadata":{"name":"apply-rke2-worker-plan-on-n2"},"status":{
+	   "initContainerStatuses":[{"image":"rancher/kubectl:v1.37","state":{"waiting":{"reason":"PodInitializing"}}}]}}]}`
+	got, err := imagePullFailures(pods)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"apply-rke2-master-plan-on-n1: stgregistry.suse.com/rancher/rke2-upgrade:v1.37.3-rc2-rke2r1: " +
+		"ImagePullBackOff: Back-off pulling image"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("imagePullFailures = %q, want %q", got, want)
+	}
+	if _, err = imagePullFailures("not json"); err == nil {
+		t.Error("invalid JSON accepted")
 	}
 }

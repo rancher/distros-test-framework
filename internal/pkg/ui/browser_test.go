@@ -25,6 +25,39 @@ const dropdownPage = `<html><body>
 <script>console.log(document.cookie.includes('R_SESS') ? 'cookie visible' : 'cookie httpOnly')</script>
 </body></html>`
 
+// twoSelectsPage mimics the create form: an open version menu covers the Container Network field
+// below it, clicking an option selects it and closes the menu, and blurring the search closes it too.
+const twoSelectsPage = `<html><body style="margin:0">
+<div data-testid="clusterBasics__kubernetesVersions" style="height:40px;width:500px">
+Kubernetes Version <span>v1</span><input></div>
+<div style="height:10px"></div>
+<div data-testid="cluster-rke2-cni-select" style="height:40px;width:500px">Container Network <span>calico</span><input></div>
+<script>
+function attach(id, items) {
+  const el = document.querySelector('[data-testid="' + id + '"]');
+  const input = el.querySelector('input');
+  el.addEventListener('click', () => {
+    if (document.getElementById(id + '-menu')) return;
+    const ul = document.createElement('ul');
+    ul.id = id + '-menu'; ul.className = 'vs__dropdown-menu';
+    ul.style.cssText = 'position:absolute;left:0;margin:0;padding:0;width:600px;background:#fff;top:' +
+      (el.offsetTop + el.offsetHeight) + 'px';
+    for (const t of items) {
+      const li = document.createElement('li');
+      li.innerText = t; li.style.cssText = 'height:40px;list-style:none';
+      li.addEventListener('mousedown', ev => ev.preventDefault());
+      li.addEventListener('click', () => { el.querySelector('span').innerText = t; ul.remove(); });
+      ul.appendChild(li);
+    }
+    document.body.appendChild(ul);
+    input.focus();
+  });
+  input.addEventListener('blur', () => { const m = document.getElementById(id + '-menu'); if (m) m.remove(); });
+}
+attach('clusterBasics__kubernetesVersions', ['v1.37.3-rc2+rke2r1', 'v1.36.7-rc2+rke2r1', 'v1.35.11-rc2+rke2r1']);
+attach('cluster-rke2-cni-select', ['canal', 'cilium', 'calico']);
+</script></body></html>`
+
 // welcomeOverlay mimics Rancher Prime 2.16's first-load popup: it appears late and covers the page.
 func welcomeOverlay(closable bool) string {
 	closeButton := ""
@@ -68,6 +101,8 @@ else { setTimeout(() => { document.getElementById('t').innerText = 'Kubernetes V
 			_, _ = w.Write([]byte(strings.Replace(dropdownPage, "</body>", welcomeOverlay(true), 1)))
 		case "/welcome-stuck":
 			_, _ = w.Write([]byte(strings.Replace(dropdownPage, "</body>", welcomeOverlay(false), 1)))
+		case "/create-two":
+			_, _ = w.Write([]byte(twoSelectsPage))
 		case "/secret":
 			_, _ = w.Write([]byte(`<html><body>Registration: curl ... --token token-abc:xyz</body></html>`))
 		default:
@@ -216,5 +251,38 @@ func TestNavigatedAway(t *testing.T) {
 		!navigatedAway(errors.New("Inspected target navigated or closed (-32000)")) ||
 		navigatedAway(context.DeadlineExceeded) {
 		t.Fatal("navigatedAway misclassifies errors")
+	}
+}
+
+// Reopening the same #fragment URL keeps the page, so the version menu must be closed before the CNI check.
+func TestBrowserCloseDropdownUncoversNextField(t *testing.T) {
+	requireChrome(t)
+	srv, spki, _ := testServer(t)
+	defer srv.Close()
+
+	b, err := New(Options{BaseURL: srv.URL, SessionToken: "token-abc:xyz", TrustedSPKI: spki, ArtifactsDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	if err = b.Open("/create-two#basic", "Kubernetes Version", 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = b.DropdownOptions(`[data-testid="clusterBasics__kubernetesVersions"]`, "rc2", 10*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.CloseDropdown(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Open("/create-two#basic", "Kubernetes Version", 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	opts, err := b.DropdownOptions(`[data-testid="cluster-rke2-cni-select"]`, "calico", 10*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(opts, ",") != "canal,cilium,calico" {
+		t.Fatalf("CNI options = %v", opts)
 	}
 }
