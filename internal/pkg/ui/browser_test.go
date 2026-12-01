@@ -101,6 +101,19 @@ else { setTimeout(() => { document.getElementById('t').innerText = 'Kubernetes V
 			_, _ = w.Write([]byte(strings.Replace(dropdownPage, "</body>", welcomeOverlay(true), 1)))
 		case "/welcome-stuck":
 			_, _ = w.Write([]byte(strings.Replace(dropdownPage, "</body>", welcomeOverlay(false), 1)))
+		case "/error-once":
+			// The first load is the dashboard's error page, like a tab opened while Rancher restarts.
+			_, _ = w.Write([]byte(`<html><body><div id="t"></div><script>
+const n = Number(sessionStorage.getItem('e') || 0) + 1; sessionStorage.setItem('e', n);
+document.getElementById('t').innerText = n === 1 ? 'HTTP Error 404:\n{"data":""}\nHome' : 'Clusters local';
+</script></body></html>`))
+		case "/error-always":
+			_, _ = w.Write([]byte(`<html><body>HTTP Error 404:<br>{"data":""}<br>Home</body></html>`))
+		case "/loads":
+			_, _ = w.Write([]byte(`<html><body><div id="t"></div><script>
+const n = Number(sessionStorage.getItem('l') || 0) + 1; sessionStorage.setItem('l', n);
+document.getElementById('t').innerText = 'load ' + n;
+</script></body></html>`))
 		case "/create-two":
 			_, _ = w.Write([]byte(twoSelectsPage))
 		case "/secret":
@@ -284,5 +297,49 @@ func TestBrowserCloseDropdownUncoversNextField(t *testing.T) {
 	}
 	if strings.Join(opts, ",") != "canal,cilium,calico" {
 		t.Fatalf("CNI options = %v", opts)
+	}
+	_, err = b.DropdownOptions(`[data-testid="no-such-select"]`, "x", 2*time.Second)
+	if err == nil || !strings.Contains(err.Error(), "(field not found)") {
+		t.Fatalf("a failed read must describe the field, got %v", err)
+	}
+}
+
+// After a host reboot the dashboard can render its own 404 page; Open must reload instead of waiting on it.
+func TestBrowserOpenReloadsDashboardErrorPage(t *testing.T) {
+	requireChrome(t)
+	srv, spki, _ := testServer(t)
+	defer srv.Close()
+
+	b, err := New(Options{BaseURL: srv.URL, TrustedSPKI: spki, ArtifactsDir: t.TempDir(), WelcomeWait: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	if err = b.Open("/error-once", "local", 30*time.Second); err != nil {
+		t.Fatalf("Open must reload past a transient error page: %v", err)
+	}
+	err = b.Open("/error-always", "local", 12*time.Second)
+	if err == nil || !strings.Contains(err.Error(), `dashboard showed "HTTP Error 404: {\"data\":\"\"}"; reloaded`) {
+		t.Fatalf("a persistent error page must be reported, got %v", err)
+	}
+}
+
+// Reopening the same #fragment URL must load the page again, not keep the previous check's page state.
+func TestBrowserOpenReloadsSameFragmentURL(t *testing.T) {
+	requireChrome(t)
+	srv, spki, _ := testServer(t)
+	defer srv.Close()
+
+	b, err := New(Options{BaseURL: srv.URL, TrustedSPKI: spki, ArtifactsDir: t.TempDir(), WelcomeWait: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+
+	for _, want := range []string{"load 1", "load 2"} {
+		if err = b.Open("/loads#basic", want, 15*time.Second); err != nil {
+			t.Fatalf("Open did not load the page again: %v", err)
+		}
 	}
 }

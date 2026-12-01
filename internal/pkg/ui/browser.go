@@ -121,28 +121,25 @@ func (b *Browser) AddSecrets(secrets ...string) {
 // Close stops Chrome.
 func (b *Browser) Close() { b.cancel() }
 
-// Open navigates to path (relative to the base URL) and waits until the page shows waitText.
+// errorPageJS returns the dashboard's own error page text ("HTTP Error 404: ..."), shown when it loaded while
+// Rancher's API was restarting; that page never recovers without a reload.
+const errorPageJS = `(() => { const t = (document.body && document.body.innerText) || '';
+	const m = t.match(/HTTP Error \d+:?[^\n]*(\n+[^\n]*)?/); return m ? m[0].replace(/\s+/g, ' ').slice(0, 120) : ''; })()`
+
+// errorPageRetry is the pause before reloading an error page, so a restarting Rancher isn't hammered.
+const errorPageRetry = 5 * time.Second
+
+// Open loads path (relative to the base URL) fresh and waits until the page shows waitText,
+// reloading while the dashboard shows its error page.
 func (b *Browser) Open(path, waitText string, timeout time.Duration) error {
 	text, err := json.Marshal(waitText)
 	if err != nil {
 		return err
 	}
-	cond := fmt.Sprintf("document.body && document.body.innerText.includes(%s)", text)
+	stateJS := fmt.Sprintf(`(document.body && document.body.innerText.includes(%s)) ? "ok" : %s`, text, errorPageJS)
 
 	deadline := time.Now().Add(timeout)
-	err = b.run(timeout, chromedp.Navigate(b.baseURL+path))
-	for err == nil || navigatedAway(err) {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			err = fmt.Errorf("page kept navigating: %w", context.DeadlineExceeded)
-
-			break
-		}
-		if err = b.run(remaining, chromedp.Poll(cond, nil, chromedp.WithPollingInterval(time.Second))); err == nil {
-			break
-		}
-	}
-	if err != nil {
+	if err = b.waitShown(stateJS, deadline, b.run(timeout, load(b.baseURL+path))); err != nil {
 		return fmt.Errorf("open %s waiting for %q: %w", path, waitText, err)
 	}
 
@@ -189,10 +186,35 @@ func (b *Browser) DropdownOptions(selector, highlight string, timeout time.Durat
 		chromedp.Evaluate(js, &options),
 	)
 	if err != nil {
-		return nil, fmt.Errorf("read dropdown %s: %w", selector, err)
+		return nil, fmt.Errorf("read dropdown %s: %w (%s)", selector, err, b.dropdownState(selector))
 	}
 
 	return options, nil
+}
+
+// dropdownState describes the select and any open menu after a failed read, to tell a missing,
+// hidden or covered field from a menu that never opened.
+func (b *Browser) dropdownState(selector string) string {
+	sel, err := json.Marshal(selector)
+	if err != nil {
+		return "state unknown"
+	}
+	js := fmt.Sprintf(`(() => {
+		const el = document.querySelector(%s);
+		if (!el) return 'field not found';
+		const r = el.getBoundingClientRect();
+		const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+		const menus = document.querySelectorAll('.vs__dropdown-menu').length;
+		return 'field ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' at y=' + Math.round(r.y) +
+			', center covered=' + !(top && el.contains(top)) + ', open menus=' + menus +
+			', disabled=' + !!el.querySelector('.vs--disabled, [disabled]');
+	})()`, sel)
+	var state string
+	if err = b.run(10*time.Second, chromedp.Evaluate(js, &state)); err != nil {
+		return "state unknown: " + err.Error()
+	}
+
+	return state
 }
 
 // CloseDropdown closes an open vue-select menu and waits until no menu is left.
@@ -245,6 +267,52 @@ func (b *Browser) SaveConsole(name string) (string, error) {
 
 // navigatedAway reports Chrome losing the page's JS context to a redirect or reload during a wait;
 // the dashboard does this on load, so the wait just restarts on the new page.
+// waitShown polls stateJS until it returns "ok", across navigations, reloading while it returns an error page.
+func (b *Browser) waitShown(stateJS string, deadline time.Time, err error) error {
+	var errorPage string
+	reloads := 0
+	for err == nil || navigatedAway(err) {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			err = context.DeadlineExceeded
+			break
+		}
+		var state string
+		if err = b.run(min(remaining, 15*time.Second), chromedp.Evaluate(stateJS, &state)); err != nil {
+			continue
+		}
+		switch state {
+		case "ok":
+			return nil
+		case "":
+			time.Sleep(time.Second)
+		default:
+			errorPage = state
+			time.Sleep(min(errorPageRetry, time.Until(deadline)))
+			reloads++
+			err = b.run(max(time.Until(deadline), time.Second), chromedp.Reload())
+		}
+	}
+	if errorPage != "" {
+		return fmt.Errorf("%w (dashboard showed %q; reloaded %d times)", err, errorPage, reloads)
+	}
+
+	return err
+}
+
+// load navigates to url, or reloads when the tab is already there: navigating to the same #fragment URL is a
+// same-document jump that would keep the previous check's open menus, focus and scroll.
+func load(url string) chromedp.Action {
+	return chromedp.ActionFunc(func(ctx context.Context) error {
+		var current string
+		if err := chromedp.Location(&current).Do(ctx); err == nil && current == url {
+			return chromedp.Reload().Do(ctx)
+		}
+
+		return chromedp.Navigate(url).Do(ctx)
+	})
+}
+
 func navigatedAway(err error) bool {
 	msg := err.Error()
 
