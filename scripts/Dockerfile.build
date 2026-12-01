@@ -52,9 +52,10 @@ RUN mkdir -p /root/.ssh && \
     echo "UserKnownHostsFile /dev/null" >> /root/.ssh/config && \
     chmod 600 /root/.ssh/config
 
-# Headless browser for internal/pkg/ui (rancherday1 only); fonts so dashboard text renders.
+# rancherday1 only: headless browser for internal/pkg/ui (fonts so dashboard text renders)
+# and skopeo for the scripts/release_checks.sh registry checks.
 ARG CHROMIUM=false
-RUN if [ "$CHROMIUM" = true ]; then apk add --no-cache chromium ttf-freefont; fi
+RUN if [ "$CHROMIUM" = true ]; then apk add --no-cache chromium ttf-freefont skopeo; fi
 
 # Install Ansible and required collections/packages
 RUN pip3 install --break-system-packages ansible kubernetes && \

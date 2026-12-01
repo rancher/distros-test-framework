@@ -1,6 +1,8 @@
 package testcase
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -129,8 +131,10 @@ func TestUnsettledApps(t *testing.T) {
 			[]string{"cattle-turtles-system/rancher-turtles=deployed@v0.25.0 (want v0.26.0)"},
 		},
 		{"turtles ready", apps + "cattle-turtles-system/rancher-turtles=deployed@v0.26.0\n", "v0.26.0", nil},
-		{"turtles present, no version expected",
-			apps + "cattle-turtles-system/rancher-turtles=deployed@111.0.0+up0.28.0\n", "", nil},
+		{
+			"turtles present, no version expected",
+			apps + "cattle-turtles-system/rancher-turtles=deployed@111.0.0+up0.28.0\n", "", nil,
+		},
 		{
 			"other app failed", apps + "cattle-system/rancher-scc=failed@1.0.0\n", "",
 			[]string{"cattle-system/rancher-scc=failed@1.0.0"},
@@ -161,5 +165,27 @@ func TestImagePullFailures(t *testing.T) {
 	}
 	if _, err = imagePullFailures("not json"); err == nil {
 		t.Error("invalid JSON accepted")
+	}
+}
+
+func TestCheckReleaseArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "release_checks.sh")
+	// Stands in for release_checks.sh: fails like a missing upgrade image unless given the GA version.
+	body := `[ "$1" = -v ] || exit 9
+if [ "$2" = v1.37.2+rke2r1 ]; then echo "PASS: rke2-upgrade"; exit 0; fi
+echo "FAIL: $2: Expected exactly one rke2-upgrade (in prime registry) tag but got 0."; exit 1
+`
+	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := CheckReleaseArtifacts(script, "v1.37.3-rc2+rke2r1", time.Minute)
+	if err == nil || !strings.Contains(out, "FAIL: v1.37.3-rc2+rke2r1: Expected exactly one rke2-upgrade") {
+		t.Errorf("missing artifact not reported: out=%q err=%v", out, err)
+	}
+	out, err = CheckReleaseArtifacts(script, "v1.37.2+rke2r1", time.Minute)
+	if err != nil || !strings.Contains(out, "PASS") {
+		t.Errorf("published version failed: out=%q err=%v", out, err)
 	}
 }

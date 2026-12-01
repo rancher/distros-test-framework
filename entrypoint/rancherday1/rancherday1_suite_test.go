@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,7 @@ var (
 	runProvision    bool
 	runImport       bool
 	runReboot       bool
+	releaseChecks   bool
 	qaseCaseSet     string
 )
 
@@ -65,6 +67,7 @@ var envFlags = map[string]string{
 	"runProvision":               "RUN_PROVISION",
 	"runImport":                  "RUN_IMPORT",
 	"runReboot":                  "RUN_REBOOT",
+	"releaseChecks":              "RELEASE_CHECKS",
 	"qaseCaseSet":                "QASE_CASE_SET",
 	"importCni":                  "IMPORT_CNI",
 	"importServerFlags":          "IMPORT_SERVER_FLAGS",
@@ -100,6 +103,8 @@ func TestMain(m *testing.M) {
 	flag.BoolVar(&runProvision, "runProvision", true, "run the custom cluster provision+snapshot/restore workflow")
 	flag.BoolVar(&runImport, "runImport", true, "run the standalone cluster import+upgrade workflow")
 	flag.BoolVar(&runReboot, "runReboot", true, "reboot the host cluster nodes and check Rancher comes back")
+	flag.BoolVar(&releaseChecks, "releaseChecks", true,
+		"run scripts/release_checks.sh for the version under test before creating infrastructure")
 	flag.StringVar(&qaseCaseSet, "qaseCaseSet", "rc",
 		"Qase cases to report with REPORT_TO_QASE=true: rc (169,171,173,176,195) or postrelease (216,281)")
 	flag.Parse()
@@ -139,6 +144,7 @@ func TestMain(m *testing.M) {
 	validateNodeOptions(&day1Cfg)
 	validateDay1(&day1Cfg)
 	entrypoint.ValidateRancherDeploy(cfg, flags)
+	checkReleaseArtifacts(version)
 	cluster, infraConfig = entrypoint.SetupClusterInfra(cfg)
 	day1 = testcase.NewRancherDay1(cluster, &day1Cfg)
 	os.Exit(m.Run())
@@ -155,6 +161,23 @@ func TestRancherDay1Suite(t *testing.T) {
 	resources.LogLevel("info", "Ginkgo suite timeout %s", suiteConfig.Timeout)
 
 	RunSpecs(t, "Rancher Day-1 Operations Test Suite", suiteConfig, reporterConfig)
+}
+
+// checkReleaseArtifacts fails the run before provisioning when a build of the version is not published,
+// e.g. an rke2-upgrade image missing from the staging registry, which would only fail the upgrade spec.
+func checkReleaseArtifacts(version string) {
+	if !releaseChecks {
+		resources.LogLevel("info", "Release artifact checks skipped (releaseChecks=false)")
+		return
+	}
+	script := filepath.Join(resources.BasePath(), "scripts", "release_checks.sh")
+	out, err := testcase.CheckReleaseArtifacts(script, version, 15*time.Minute)
+	resources.LogLevel("info", "Release artifact checks for %s:\n%s", version, strings.TrimSpace(out))
+	if err != nil {
+		resources.LogLevel("error", "release artifacts for %s are incomplete (%v); "+
+			"see the FAILURE SUMMARY above, or set RELEASE_CHECKS=false to skip\n", version, err)
+		os.Exit(1)
+	}
 }
 
 func parseLayouts() (custom, imported [][]string) {

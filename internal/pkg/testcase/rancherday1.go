@@ -1164,6 +1164,15 @@ func onNode(ip, cmd string, timeout time.Duration) (string, error) {
 	return resources.RunCommandOnNodeContext(ctx, cmd, ip)
 }
 
+// CheckReleaseArtifacts runs release_checks.sh for version before any infrastructure is created. It checks
+// the GitHub assets, Docker Hub images and Prime registry: PRIME_RC_REGISTRY for an RC, registry.rancher.com for GA.
+func CheckReleaseArtifacts(script, version string, timeout time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	return resources.RunHostArgsCombinedContext(ctx, "sh", script, "-v", version)
+}
+
 // registerTimeout bounds system-agent-install.sh, whose retry loops otherwise wait for Rancher for hours.
 const registerTimeout = 15 * time.Minute
 
