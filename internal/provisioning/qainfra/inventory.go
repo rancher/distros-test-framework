@@ -389,7 +389,8 @@ func validateWindowsCNI(config *driver.InfraConfig) error {
 		return errors.New("windows agents are not supported with airgap: the airgap inventory has no windows_workers group")
 	}
 	if env := networkEnv(config.Module); env != "" {
-		return fmt.Errorf("windows agents are not supported with ENV_MODULE %q: the %s inventory has no windows host vars", config.Module, env)
+		return fmt.Errorf("windows agents are not supported with ENV_MODULE %q: "+
+			"the %s inventory has no windows host vars", config.Module, env)
 	}
 	if !strings.EqualFold(config.Product, "rke2") {
 		return fmt.Errorf("windows agents are only supported with rke2, got product %q", config.Product)
