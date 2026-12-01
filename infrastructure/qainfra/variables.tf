@@ -74,8 +74,10 @@ variable "instance_type" {
 variable "nodes" {
   description = "Configuration for cluster nodes"
   type = list(object({
-    count = number
-    role  = list(string)
+    count         = number
+    role          = list(string)
+    instance_type = optional(string)
+    os            = optional(string, "linux")
   }))
 }
 
@@ -189,6 +191,42 @@ variable "aws_bastion_subnet" {
 
 variable "kube_api_host_ipv6" {
   description = "Dualstack/ipv6only: use the master's IPv6 as kube_api_host (IPv6-first dual-stack). IPv6-only runs always use IPv6."
+  type        = bool
+  default     = false
+}
+
+variable "aws_ami_windows" {
+  description = "Windows Server AMI ID"
+  type        = string
+  default     = null
+}
+
+variable "instance_type_windows" {
+  description = "Instance type for Windows agents"
+  type        = string
+  default     = null
+}
+
+variable "aws_volume_size_windows" {
+  description = "Root volume size for Windows agents"
+  type        = number
+  default     = null
+}
+
+variable "aws_volume_type_windows" {
+  description = "Root volume type for Windows agents"
+  type        = string
+  default     = null
+}
+
+variable "aws_windows_ssh_user" {
+  description = "SSH user for Windows agents"
+  type        = string
+  default     = "Administrator"
+}
+
+variable "windows_enable_rdp" {
+  description = "Open TCP 3389 on Windows agents; no effect unless qa-infra also gets ssh_allowed_cidrs (not passed by DTF yet)"
   type        = bool
   default     = false
 }

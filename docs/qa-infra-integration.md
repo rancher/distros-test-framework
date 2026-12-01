@@ -12,6 +12,32 @@ Promotion is coordinated with Jenkins Job Builder: promote the QA Infra job
 definitions validated on JJB staging before or together with this framework
 branch. Existing JJB main jobs must not consume this Jenkinsfile beforehand.
 
+### Post-release RPM orchestration
+
+`scripts/Jenkinsfile_post_release_captain` calls the product's
+`validate_cluster_rpm_qainfra` and `validate_cluster_arm_rpm_qainfra` jobs for
+each `CHANNELS`/`VERSIONS` combination, with at most four children running at
+once. It forwards `PROVISIONER_MODULE=qainfra`, the DTF repository/branch and
+the managed SSH key name. `QA_INFRA_REF` and `QA_INFRA_REPO` are forwarded only
+when nonempty and not the literal `null`; otherwise the child defaults apply.
+Each child retains its own OS, architecture, TFVARS and test arguments; the
+captain does not enable Prime or replace the child's security configuration.
+
+With `PROPAGATE_CHILD_FAILURES=true`, any child result other than `SUCCESS`
+(including `UNSTABLE` or `ABORTED`) marks the captain `FAILURE`; later batches
+still run. With `false`, child results do not change the captain's result.
+Cancelling or timing out the captain itself stops the remaining batches.
+
+`INSTALL_MODE=auto` selects the release install mode for `PRODUCT_NAME`;
+commit installs are not supported by these RPM checks. `DRY_RUN=true` checks
+the plan and prints the target jobs without launching builds. Qase reporting
+uses the post-release case mapping when explicitly enabled. PEM parameters
+are not forwarded; child jobs obtain keys from Jenkins Credentials.
+
+The JJB staging captain must use this QA-infra Jenkinsfile, and all four RPM
+child job definitions must declare `QA_INFRA_REPO`. Promote the migration to DTF
+`main` before deploying the captain and children's `main` SCM/`BRANCH` defaults.
+
 ## Architecture
 
 ### Flow Diagram
@@ -81,6 +107,18 @@ CHANNEL=stable                                              # Channel to use: st
 ARCH=amd64                                                  # Architecture to use: amd64, arm64, etc.
 ```
 
+Before stopping or replacing nodes, the AWS cluster-restore and node-replacement
+tests read the first server's EC2 `KeyName` using `DescribeInstances`. Additional
+nodes reuse that key instead of the independently configured `AWS_SSH_KEY_NAME`.
+This works with either provisioning path and does not read OpenTofu state. The
+lookup requires one running instance, uses the configured VPC when available,
+and requires a VPC for private IPs. A missing/ambiguous instance, missing key, or
+API error stops the test before it changes the nodes; there is no fallback to the
+configured key. The source node must still be running when this lookup occurs.
+The selected key belongs to the AWS client only; SSH settings used for bastion
+file names and reports remain unchanged. Clients without this selection keep
+using the configured key for instance creation.
+
 ### Environment Variables per test
 
 The vars above apply to every run. Each suite (selected by `TEST_DIR`, sometimes refined
@@ -100,6 +138,18 @@ DESTROY=false                                              # true tears the clus
 TEST_DIR=<suite>                                           # see per-suite below
 ```
 
+DTF forwards `SERVER_FLAGS` and `WORKER_FLAGS` separately to Ansible. The selected
+qa-infra ref must resolve these YAML mappings by node role for RKE2; server flags
+are not copied into the global `rke2_additional_config` extra-var. This keeps
+server-only settings such as `prime` out of agents and preserves worker overrides.
+Role-based selection predates [qa-infra PR #185](https://github.com/rancher/qa-infra-automation/pull/185)
+(`d2383fc`); that change fixed compatibility-input precedence, not the introduction
+of server/worker selection. Verify the selected ref's behavior rather than treating
+that commit as the minimum for role-based flags. Workers need their own hardening
+flags. Jenkins warns if these are empty while server flags contain
+`profile` or `selinux`; it does not silently copy server-only flags to agents.
+Airgap uses its separate provisioning/configuration path.
+
 ```bash
 # Cluster topology
 NO_OF_SERVER_NODES=1                                        # simple mode (all-roles servers + workers)
@@ -112,6 +162,26 @@ ETCD_WORKER_NODES=0
 CP_ONLY_NODES=0
 CP_WORKER_NODES=0
 ```
+
+#### Windows agents (RKE2, connected mode only)
+
+Set `NO_OF_WINDOWS_WORKER_NODES` to add Windows workers. A `nodes` entry with `os = "windows"` in `vars.tfvars` is honored only when no node-count env vars are set; Jenkins requires `NO_OF_SERVER_NODES`, so it replaces the `TFVARS` `nodes` list and the count variable is the supported path there. Requirements and behavior:
+
+- Product must be RKE2 and the CNI must be `calico` or `flannel` (set `CNI` or `cni:` in `SERVER_FLAGS`); otherwise provisioning fails before apply.
+- Airgap with Windows agents is not supported and is rejected before apply.
+- The Windows module arguments are passed to qa-infra only when Windows nodes are requested, so the selected `QA_INFRA_REF` must declare them for Windows runs. Linux-only runs are unaffected.
+
+```bash
+NO_OF_WINDOWS_WORKER_NODES=1
+AWS_AMI_WINDOWS=<ami-id>
+INSTANCE_TYPE_WINDOWS=t3.xlarge        # t3.xlarge or higher
+AWS_VOLUME_SIZE_WINDOWS=100            # optional, positive integer
+AWS_VOLUME_TYPE_WINDOWS=gp3            # optional
+AWS_WINDOWS_SSH_USER=Administrator     # optional
+WINDOWS_ENABLE_RDP=false               # optional, true|false; see note below
+```
+
+`WINDOWS_ENABLE_RDP=true` has no effect yet. The qa-infra module opens TCP 3389 only when `ssh_allowed_cidrs` is non-empty and returns Administrator passwords only when `private_ssh_key` is set. DTF does not pass either input today.
 
 ```bash
 # upgradecluster  (TEST_DIR=upgradecluster)
@@ -159,10 +229,9 @@ NVIDIA_VERSION=580.95.05
 # airgap  (TEST_DIR=airgap, MODULE=airgap; Linux only on qainfra)
 TEST_TAG=tarball                                           # tarball | privateregistry | systemdefaultregistry
 TARBALL_TYPE=tar.zst                                       # tarball: tar.zst (fast) | tar.gz
-IMAGE_REGISTRY_URL=https://prime.ribs.rancher.io           # optional: Prime artifacts (<base>/<product>/<version>)
-REGISTRY_USERNAME=...                                      # privateregistry only, OPTIONAL override (default: testuser +
-REGISTRY_PASSWORD=...                                      #   random per-run password; Jenkins credential AIRGAP_REGISTRY_CREDENTIALS);
-                                                           #   never CLI flags or TFVARS
+IMAGE_REGISTRY_URL=<REDACTED_PRIME_ARTIFACT_URL>           # optional: Prime artifacts (<base>/<product>/<version>)
+REGISTRY_USERNAME=...                                      # both registry methods; optional override of testuser
+REGISTRY_PASSWORD=...                                      # random per-run default; never CLI flags or TFVARS
 BASTION_INSTANCE_TYPE=t3a.medium                           # optional; same arch as the nodes (t4g.large for arm64)
 ARCH=amd64                                                 # amd64 | arm64
 # qainfra provisions private nodes + one bastion with cluster_nodes (airgap_setup=true,
@@ -176,6 +245,17 @@ ARCH=amd64                                                 # amd64 | arm64
 # manual recovery (`sh destroy.sh` with FORCE=1). The registry credentials file is deleted right
 # after the playbook run.
 ```
+
+Both registry methods require authentication in the QA-infra playbook. Use matching DTF and
+QA-infra Airgap revisions: the system-default validator now expects an unauthenticated HTTP 401
+with the OS trust store, then verifies an authenticated image pull. It still requires
+`system-default-registry` and checks server image prefixes; K3s agents are checked
+through their generated containerd sandbox image, without requiring a scheduled pod.
+These checks do not rely on source mirrors.
+
+The legacy K3s artifact downloader now rejects an unsupported non-Prime artifact URL
+instead of silently ignoring it and falling back to GitHub. Leave the URL empty for
+community artifacts.
 
 ```bash
 # dualstack / ipv6only  (TEST_DIR=dualstack | ipv6only; rke2 or k3s, aws only)
