@@ -155,6 +155,7 @@ func (r *RancherDay1) RebootHost() {
 	r.requireAPI()
 	// Rancher never retries a chart a reboot leaves pending-*, so reboot only after its charts are idle.
 	waitRancherIdle("before the host reboot", rebootQuiet, "30m")
+	downstream := r.readyDownstream("before the host reboot")
 	ips := append(append([]string{}, r.cluster.ServerIPs...), r.cluster.AgentIPs...)
 	boots := make(map[string]string, len(ips))
 	for _, ip := range ips {
@@ -195,7 +196,7 @@ func (r *RancherDay1) RebootHost() {
 	waitRancherWebhook()
 	waitCattleDeployments("15m")
 	waitRancherIdle("after the host reboot", 0, "15m")
-	r.waitDownstreamReady("after the host reboot")
+	waitDownstreamReady(downstream, "after the host reboot")
 	Eventually(func() error {
 		_, err := r.api.ChannelReleases(context.Background(), r.Product)
 		return err
@@ -655,6 +656,8 @@ func (r *RancherDay1) saveNodeDebug(save func(name, out string, err error)) {
 		"upgrade-jobs.txt":   kubectl + " get jobs -n cattle-system -o wide",
 		"upgrade-pods.txt":   kubectl + " describe pods -n cattle-system -l upgrade.cattle.io/plan",
 		"suc.log":            kubectl + " logs -n cattle-system deploy/system-upgrade-controller --tail=300",
+		// The downstream rancher-webhook fails closed; its scheduling events explain a stuck restore.
+		"webhook-pods.txt": kubectl + " describe pods -n cattle-system -l app=rancher-webhook",
 	}
 	for label, ip := range map[string]string{"custom": r.customKubectlIP, "import": r.importKubectlIP} {
 		if ip == "" {
@@ -1131,7 +1134,8 @@ func bumpGeneration(field, body string) int {
 // waitControlPlane waits until done; once failed is true Rancher has given up on the request,
 // so it stops at once and reports what the custom nodes' system agents logged.
 func (r *RancherDay1) waitControlPlane(what, timeout string, done, failed func(*rancher.ControlPlane) bool) {
-	var last string
+	var last, phases string
+	var phaseSince time.Time
 	Eventually(func(g Gomega) {
 		raw, err := rancherKubectl("get", "rkecontrolplanes.rke.cattle.io", "-n", rancher.FleetNamespace,
 			day1CustomCluster, "-o", "json")
@@ -1144,9 +1148,32 @@ func (r *RancherDay1) waitControlPlane(what, timeout string, done, failed func(*
 			StopTrying(fmt.Sprintf("rancher reports %s Failed on %s; rancher-system-agent errors:\n%s",
 				what, day1CustomCluster, r.systemAgentErrors())).Now()
 		}
+		if now := fmt.Sprintf("create=%s restore=%s", cp.Status.ETCDSnapshotCreatePhase,
+			cp.Status.ETCDSnapshotRestorePhase); now != phases {
+			phases, phaseSince = now, time.Time{}
+		}
+		if heldFor(&phaseSince, !done(cp), time.Now()) > phaseStall {
+			StopTrying(fmt.Sprintf("%s on %s stuck at %s for %s; rancher: %q; downstream rancher-webhook pods:\n%s",
+				what, day1CustomCluster, phases, phaseStall, cp.ReadyMessage(), r.customWebhookPods())).Now()
+		}
 		g.Expect(done(cp)).To(BeTrue(), "%s not finished: create=%s restore=%s ready=%v", what,
 			cp.Status.ETCDSnapshotCreatePhase, cp.Status.ETCDSnapshotRestorePhase, cp.Ready())
 	}, timeout, "20s").Should(Succeed(), "%s on %s", what, day1CustomCluster)
+}
+
+// phaseStall bounds one snapshot/restore phase; each normally takes minutes. A restore whose only worker is
+// stopped can wait forever for the cluster agent (k3s, archive 23), behind the fail-closed downstream webhook.
+const phaseStall = 15 * time.Minute
+
+// customWebhookPods shows where the custom cluster's rancher-webhook runs, since it fails closed when it can't.
+func (r *RancherDay1) customWebhookPods() string {
+	out, err := onNode(r.customKubectlIP, downstreamKubectl(r.Product)+
+		" get pods -n cattle-system -l app=rancher-webhook -o wide", time.Minute)
+	if err != nil {
+		return "unavailable: " + err.Error()
+	}
+
+	return out
 }
 
 func listSnapshots() string {
@@ -1385,8 +1412,9 @@ func runningHelmOperations(pods string) []string {
 	return running
 }
 
-// waitDownstreamReady checks the custom and imported clusters that came up earlier reconnect to Rancher.
-func (r *RancherDay1) waitDownstreamReady(when string) {
+// readyDownstream returns the day-1 clusters (name -> management id) that are Ready in Rancher now, so a
+// cluster an earlier spec left broken isn't blamed on the reboot.
+func (r *RancherDay1) readyDownstream(when string) map[string]string {
 	ids := map[string]string{}
 	if r.customReady {
 		ids[day1CustomCluster] = r.customID
@@ -1395,10 +1423,25 @@ func (r *RancherDay1) waitDownstreamReady(when string) {
 		ids[day1ImportCluster] = r.importID
 	}
 	for name, id := range ids {
-		Eventually(func() (string, error) {
-			return rancherKubectl("get", "clusters.management.cattle.io", id,
-				"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
-		}, "15m", "15s").Should(Equal("True"), "%s not Ready in rancher %s", name, when)
+		if status, _ := clusterReady(id); status != "True" {
+			resources.LogLevel("warn", "%s is not Ready in rancher %s (Ready=%q); not checked after it", name, when, status)
+			delete(ids, name)
+		}
+	}
+
+	return ids
+}
+
+func clusterReady(id string) (string, error) {
+	return rancherKubectl("get", "clusters.management.cattle.io", id,
+		"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
+}
+
+// waitDownstreamReady checks the given clusters (name -> management id) are Ready in Rancher again.
+func waitDownstreamReady(ids map[string]string, when string) {
+	for name, id := range ids {
+		Eventually(func() (string, error) { return clusterReady(id) }, "15m", "15s").
+			Should(Equal("True"), "%s not Ready in rancher %s", name, when)
 		resources.LogLevel("info", "%s is Ready in rancher %s", name, when)
 	}
 }

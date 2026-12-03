@@ -12,8 +12,9 @@ import (
 const FleetNamespace = "fleet-default"
 
 type condition struct {
-	Type   string `json:"type"`
-	Status string `json:"status"`
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Message string `json:"message"`
 }
 
 type phaseStatus struct {
@@ -39,6 +40,17 @@ func ParseControlPlane(raw string) (*ControlPlane, error) {
 	}
 
 	return &cp, nil
+}
+
+// ReadyMessage returns the Ready condition's message, e.g. what the planner is waiting for.
+func (cp *ControlPlane) ReadyMessage() string {
+	for _, c := range cp.Status.Conditions {
+		if c.Type == "Ready" {
+			return c.Message
+		}
+	}
+
+	return ""
 }
 
 // Ready reports whether the Ready condition is True.

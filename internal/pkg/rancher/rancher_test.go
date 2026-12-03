@@ -255,6 +255,13 @@ func TestControlPlanePhases(t *testing.T) {
 		t.Error("restore reported finished while phase is Restore")
 	}
 
+	const waiting = "configuring bootstrap node(s) custom-e046e77767df: waiting for cluster agent to connect"
+	stuck, _ := ParseControlPlane(`{"status":{"conditions":[{"type":"Ready","status":"Unknown","message":"` +
+		waiting + `"}]}}`)
+	if got := stuck.ReadyMessage(); got != waiting {
+		t.Errorf("ReadyMessage = %q", got)
+	}
+
 	failed, _ := ParseControlPlane(`{"status":{"conditions":[{"type":"Ready","status":"True"}],
 		"etcdSnapshotCreate":{"generation":1},"etcdSnapshotCreatePhase":"Failed",
 		"etcdSnapshotRestore":{"generation":2},"etcdSnapshotRestorePhase":"Failed"}}`)
