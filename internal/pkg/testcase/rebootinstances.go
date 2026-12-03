@@ -13,6 +13,10 @@ import (
 )
 
 func TestRebootInstances(cluster *driver.Cluster) {
+	if !isAWSCluster(cluster) {
+		Skip("reboot instances stops and starts EC2 instances and is only supported on AWS")
+	}
+
 	awsDependencies, err := aws.AddClient(cluster)
 	Expect(err).NotTo(HaveOccurred())
 

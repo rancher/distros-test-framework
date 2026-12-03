@@ -53,9 +53,16 @@ node {
       runtimeEnv << 'AWS_SSH_PEM_KEY='
       withEnv(runtimeEnv) {
         // Bind credentials after parameters; qainfra always consumes this managed value.
-        def bindings = [
+        def isVsphere = (env.QA_INFRA_PROVIDER ?: 'aws') == 'vsphere'
+        def providerBindings = isVsphere ? [
+          string(credentialsId: 'VSPHERE_SERVER', variable: 'VSPHERE_SERVER'),
+          string(credentialsId: 'VSPHERE_USER', variable: 'VSPHERE_USER'),
+          string(credentialsId: 'VSPHERE_PASSWORD', variable: 'VSPHERE_PASSWORD'),
+        ] : [
           string(credentialsId: 'AWS_ACCESS_KEY_ID', variable: 'AWS_ACCESS_KEY_ID'),
           string(credentialsId: 'AWS_SECRET_ACCESS_KEY', variable: 'AWS_SECRET_ACCESS_KEY'),
+        ]
+        def bindings = providerBindings + [
           string(credentialsId: 'AWS_SSH_PEM_KEY_QAINFRA', variable: 'JENKINS_SSH_PEM_KEY'),
           string(credentialsId: 'QASE_AUTOMATION_TOKEN', variable: 'QASE_AUTOMATION_TOKEN'),
         ]
@@ -96,7 +103,7 @@ node {
                 }
               }
               stage('Configure and Build') {
-                if (!env.AWS_SSH_KEY_NAME?.trim()) {
+                if (!isVsphere && !env.AWS_SSH_KEY_NAME?.trim()) {
                   error('AWS_SSH_KEY_NAME is required for qainfra Jenkins jobs')
                 }
                 dir('./config/.ssh') {
@@ -130,9 +137,9 @@ node {
                   }
 
                   // The TFVARS text area replaces the qainfra vars file after a format check.
-                  def isQainfraBlob = env.TFVARS && (env.TFVARS =~ /(?m)^\s*(aws_region|nodes)\s*=/)
+                  def isQainfraBlob = env.TFVARS && (env.TFVARS =~ /(?m)^\s*(aws_region|vsphere_datacenter|nodes)\s*=/)
                   if (!isQainfraBlob) {
-                    error('TFVARS must use qainfra format and include aws_region or nodes')
+                    error('TFVARS must use qainfra format and include aws_region, vsphere_datacenter or nodes')
                   }
                   writeFile(file: '../infrastructure/qainfra/vars.tfvars', text: env.TFVARS)
                   sh 'chmod 600 ../infrastructure/qainfra/vars.tfvars'
@@ -163,6 +170,9 @@ node {
                    'DB_GROUP_NAME', 'EXTERNAL_DB_NODE_TYPE', 'EXTERNAL_DB_ENDPOINT',
                    'EXTERNAL_DB_SUBNET_IDS', 'DB_USERNAME', 'DB_PASSWORD', 'ENGINE_MODE',
                    'CREATE_EIP', 'OPTIONAL_FILES', 'INSTALL_METHOD', 'BASTION_INSTANCE_TYPE',
+                   'VSPHERE_DATACENTER', 'VSPHERE_COMPUTE_CLUSTER', 'VSPHERE_DATASTORE', 'VSPHERE_NETWORK',
+                   'VSPHERE_TEMPLATE', 'VSPHERE_FIRMWARE', 'VSPHERE_FOLDER', 'VSPHERE_NUM_CPUS',
+                   'VSPHERE_MEMORY_MB', 'VSPHERE_DISK_SIZE_GB',
                    'KATA_STAGING_REGISTRY'].each { name ->
                     def value = env."${name}"
                     if (value?.trim()) {
@@ -235,7 +245,7 @@ node {
                   """)
                   if (destroyRc != 0) {
                     currentBuild.result = 'FAILURE'
-                    echo "qainfra cleanup failed (rc=${destroyRc}); AWS resources of run ${runId} may still exist. State: ${stateDirHost}/${runId}"
+                    echo "qainfra cleanup failed (rc=${destroyRc}); cloud resources of run ${runId} may still exist. State: ${stateDirHost}/${runId}"
                   }
                 } else {
                   echo "Test container never started; no qainfra run state for ${runId}"

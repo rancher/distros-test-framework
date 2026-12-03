@@ -91,7 +91,7 @@ It needs some new environment variables from `config/.env`:
 ```bash
 # FRAMEWORK VARS
 PROVISIONER_MODULE=qainfra                                  # Jenkins provisioning path
-QA_INFRA_PROVIDER=aws                                       # qainfra module to use: aws, vsphere, harvester, etc. ( for now only aws is supported )
+QA_INFRA_PROVIDER=aws                                       # qainfra module to use: aws (default) or vsphere
 QA_INFRA_REF=main                                           # qa-infra-automation git ref (tag/branch, NOT a bare SHA — feeds `git clone --branch`) for BOTH the tofu module sources and the ansible clone; use it to test an unmerged qa-infra branch end to end
 PROVISIONER_TYPE=opentofu                                   # Provisioner type: opentofu(tf), cluster api, etc.
 RESOURCE_NAME={your-local-resource-name}                    # Unique resource name prefix for AWS resources (e.g., "mytest123")
@@ -327,6 +327,43 @@ For `MODULE=airgap` the framework appends the airgap inputs itself (`airgap_setu
 to the `cluster_nodes` module; do not put `enable_public_ip`/`no_of_bastion_nodes` (legacy
 names) in a qainfra tfvars. Nodes get no public IP; every command reaches them through the
 bastion (`ProxyCommand`), and the kubeconfig lives on the bastion at `/tmp/<product>_kubeconf.yaml`.
+
+#### vSphere provider
+
+`QA_INFRA_PROVIDER=vsphere` provisions Linux RKE2/K3s nodes by cloning a cloud-init VM template through the
+`tofu/vsphere/modules/cluster_nodes` module in qa-infra-automation. Use a `QA_INFRA_REF` that contains that
+module (for an unmerged branch also set `QA_INFRA_REPO`, for example `github.com/<fork>/qa-infra-automation`).
+The root template is `infrastructure/qainfra/vsphere/`; AWS keeps `infrastructure/qainfra/`.
+
+Credentials are exported in the shell (or bound in Jenkins as `VSPHERE_SERVER`, `VSPHERE_USER` and
+`VSPHERE_PASSWORD`) and read by the vSphere provider from the environment. The framework never writes them to tfvars.
+`SSH_USER` and the key at `SSH_LOCAL_KEY_PATH` must match the template's cloud-init user.
+
+```hcl
+# infrastructure/qainfra/vars.tfvars
+vsphere_datacenter      = "dc1"
+vsphere_compute_cluster = "cluster1"
+vsphere_datastore       = "datastore1"
+vsphere_network         = "VM Network"
+vsphere_template        = "ubuntu-2404-cloudinit"
+
+nodes = [
+  { count = 1, role = ["etcd", "cp"] },
+  { count = 2, role = ["worker"] },
+]
+```
+
+The framework sets `vsphere_hostname_prefix`, `ssh_user`, `public_ssh_key`, `private_ssh_key`, `run_id`,
+`qa_infra_sha` and `arch` itself. These env vars override tfvars: `VSPHERE_DATACENTER`,
+`VSPHERE_COMPUTE_CLUSTER`, `VSPHERE_DATASTORE`, `VSPHERE_NETWORK`, `VSPHERE_TEMPLATE`, `VSPHERE_FIRMWARE`,
+`VSPHERE_FOLDER`, `VSPHERE_NUM_CPUS`, `VSPHERE_MEMORY_MB`, `VSPHERE_DISK_SIZE_GB`.
+
+Not supported on vSphere, and rejected before provisioning: airgap, Windows nodes, external datastore,
+`CREATE_EIP` and nested virtualization (Kata). The AWS-API suites (`clusterrestore`, `ipv6only`, `rebootinstances`,
+`upgradecluster` node replacement) need AWS; `rebootinstances` and node replacement skip on other providers, and
+`clusterrestore`/`ipv6only` exit at startup. Manual upgrades on `slemicro` reboot over SSH instead of EC2.
+There is no load balancer or DNS: `fqdn` is the master IP, and `aws_key.pem` stays the key file name.
+Nodes are removed by the run's `destroy.sh`; `scripts/delete_resources.sh` only cleans AWS.
 
 ## How It Works
 

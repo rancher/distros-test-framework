@@ -148,6 +148,10 @@ func setOrAppendTFVarRaw(tfvarsPath, key, value string) error {
 
 // prepareTerraformFiles copies and updates terraform configuration files.
 func prepareTerraformFiles(config *driver.InfraConfig) error {
+	if err := validateProviderSupport(config); err != nil {
+		return err
+	}
+
 	if err := validateWindowsCNI(config); err != nil {
 		return err
 	}
@@ -172,15 +176,16 @@ func prepareTerraformFiles(config *driver.InfraConfig) error {
 
 // copyTerraformFiles copies the base terraform files to the working directory.
 func copyTerraformFiles(config *driver.InfraConfig) error {
+	templateDir := rootTemplateDir(config.InfraProvisioner.RootDir, config.QAInfraProvider)
 	filesToCopy := []struct {
 		src, dst string
 	}{
 		{
-			src: filepath.Join(config.InfraProvisioner.RootDir, "infrastructure", "qainfra", "main.tf"),
+			src: filepath.Join(templateDir, "main.tf"),
 			dst: config.InfraProvisioner.Terraform.MainTfPath,
 		},
 		{
-			src: filepath.Join(config.InfraProvisioner.RootDir, "infrastructure", "qainfra", "variables.tf"),
+			src: filepath.Join(templateDir, "variables.tf"),
 			dst: filepath.Join(config.InfraProvisioner.TFNodeSource, "variables.tf"),
 		},
 		{
@@ -202,6 +207,10 @@ func copyTerraformFiles(config *driver.InfraConfig) error {
 func configureTerraformFiles(config *driver.InfraConfig) error {
 	if err := updateMainTfModuleSource(config); err != nil {
 		return fmt.Errorf("failed to update main.tf module source: %w", err)
+	}
+
+	if isVsphere(config.QAInfraProvider) {
+		return configureVsphere(config)
 	}
 
 	if err := updateVarsFile(
@@ -237,6 +246,24 @@ func configureTerraformFiles(config *driver.InfraConfig) error {
 		if err := writeAirgapTFVars(config); err != nil {
 			return err
 		}
+	}
+
+	if err := loadQAInfraTFVars(
+		config.Cluster,
+		config.InfraProvisioner.AirgapSetup,
+		config.InfraProvisioner.ProxySetup,
+		config.InfraProvisioner.TFNodeSource,
+	); err != nil {
+		resources.LogLevel("warn", "Failed to load vars configuration: %v", err)
+	}
+
+	return nil
+}
+
+// configureVsphere finishes the vSphere run config; it has no AWS-only steps (EIP, LB prefix limits, region).
+func configureVsphere(config *driver.InfraConfig) error {
+	if err := configureVsphereTFVars(config); err != nil {
+		return err
 	}
 
 	if err := loadQAInfraTFVars(

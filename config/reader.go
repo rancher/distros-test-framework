@@ -206,6 +206,22 @@ func validateQainfraVars(env *Env) {
 			log.Errorf("node os is required for %s provider\n", env.ProvisionerModule)
 			os.Exit(1)
 		}
+
+		validateVsphereCreds(env)
+	}
+}
+
+// validateVsphereCreds requires the vCenter credentials the vsphere provider reads from the environment.
+func validateVsphereCreds(env *Env) {
+	if env.QAInfraProvider != "vsphere" {
+		return
+	}
+
+	for _, name := range []string{"VSPHERE_SERVER", "VSPHERE_USER", "VSPHERE_PASSWORD"} {
+		if os.Getenv(name) == "" {
+			log.Errorf("%s is required when QA_INFRA_PROVIDER=vsphere\n", name)
+			os.Exit(1)
+		}
 	}
 }
 

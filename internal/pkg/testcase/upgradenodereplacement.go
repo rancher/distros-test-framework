@@ -21,6 +21,7 @@ import (
 	"github.com/rancher/distros-test-framework/internal/provisioning/legacy"
 	"github.com/rancher/distros-test-framework/internal/resources"
 
+	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
 
@@ -36,6 +37,10 @@ func TestUpgradeReplaceNode(cluster *driver.Cluster,
 	channel := flags.Channel.String()
 	if version == "" {
 		Expect(version).NotTo(BeEmpty(), "version/commit is empty")
+	}
+
+	if !isAWSCluster(cluster) {
+		Skip("node replacement creates EC2 instances and is only supported on AWS")
 	}
 
 	awsClient := getAwsClient(cluster)
@@ -1092,8 +1097,34 @@ func rebootEc2Instance(awsClient *aws.Client, ip string) {
 	Expect(rebootError).NotTo(HaveOccurred())
 }
 
+// isAWSCluster reports whether the cluster was provisioned on AWS; other providers carry no region.
+func isAWSCluster(cluster *driver.Cluster) bool {
+	return cluster.Aws.Region != ""
+}
+
+// optionalAwsClient returns nil on non-AWS clusters so callers can fall back to in-guest actions.
+func optionalAwsClient(cluster *driver.Cluster) *aws.Client {
+	if !isAWSCluster(cluster) {
+		return nil
+	}
+
+	return getAwsClient(cluster)
+}
+
+// rebootViaSSH reboots a node from inside the guest; the delay lets the SSH command return first.
+func rebootViaSSH(ip string) {
+	_, err := resources.RunCommandOnNode("sudo nohup sh -c 'sleep 5 && reboot' >/dev/null 2>&1 &", ip)
+	Expect(err).NotTo(HaveOccurred(), "schedule reboot on %s", ip)
+	// Let the node actually go down before polling SSH, or the check passes on the old boot.
+	time.Sleep(30 * time.Second)
+}
+
 func rebootNodeAndWait(awsClient *aws.Client, ip string) {
-	rebootEc2Instance(awsClient, ip)
+	if awsClient == nil {
+		rebootViaSSH(ip)
+	} else {
+		rebootEc2Instance(awsClient, ip)
+	}
 
 	sshErr := resources.WaitForSSHReady(ip)
 	Expect(sshErr).NotTo(HaveOccurred())
