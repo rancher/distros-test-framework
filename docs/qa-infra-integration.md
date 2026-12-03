@@ -346,12 +346,11 @@ vsphere_compute_cluster = "cluster1"
 vsphere_datastore       = "datastore1"
 vsphere_network         = "VM Network"
 vsphere_template        = "ubuntu-2404-cloudinit"
-
-nodes = [
-  { count = 1, role = ["etcd", "cp"] },
-  { count = 2, role = ["worker"] },
-]
 ```
+
+The topology comes from the same env vars as AWS (`NO_OF_SERVER_NODES` is required in the local Docker flow;
+`NO_OF_WORKER_NODES` and the split-role vars are optional), so `nodes` in `vars.tfvars` is replaced there. Jenkins
+and direct `go test` runs also honor a `nodes` list in tfvars when no topology env vars are set.
 
 The framework sets `vsphere_hostname_prefix`, `ssh_user`, `public_ssh_key`, `private_ssh_key`, `run_id`,
 `qa_infra_sha` and `arch` itself. These env vars override tfvars: `VSPHERE_DATACENTER`,

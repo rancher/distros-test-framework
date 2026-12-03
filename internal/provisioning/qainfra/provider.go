@@ -1,6 +1,7 @@
 package qainfra
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,9 @@ const (
 	providerAWS     = "aws"
 	providerVsphere = "vsphere"
 )
+
+// vsphereMaxVMNameLen is the DNS-label limit the qa-infra module enforces on each full VM name.
+const vsphereMaxVMNameLen = 63
 
 var vsphereHostnamePrefixRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
@@ -99,6 +103,45 @@ func vsphereHostnamePrefix(resourceName, product, uniqueID string) (string, erro
 	return prefix, nil
 }
 
+// vsphereNodeNameTail returns the longest "-<roles>-<index>" part of a node name, as the module computes it.
+// Without env-defined nodes the tfvars topology is unknown, so assume the worst-case role group.
+func vsphereNodeNameTail() int {
+	const masterName = len("master")
+	worst := len("etcd-cp-worker") + 1 + 2
+
+	nodesJSON, err := buildNodesTFVar()
+	if err != nil || nodesJSON == "" {
+		return worst
+	}
+
+	var entries []nodeEntry
+	if json.Unmarshal([]byte(nodesJSON), &entries) != nil {
+		return worst
+	}
+
+	longest := masterName
+	for _, e := range entries {
+		if e.Count <= 0 {
+			continue
+		}
+		n := len(strings.Join(e.Role, "-")) + 1 + len(strconv.Itoa(e.Count-1))
+		longest = max(longest, n)
+	}
+
+	return longest
+}
+
+// validateVsphereVMNameLen fails before apply when the longest generated VM name exceeds the module's limit.
+func validateVsphereVMNameLen(prefix string) error {
+	longest := len(prefix) + 1 + vsphereNodeNameTail()
+	if longest > vsphereMaxVMNameLen {
+		return fmt.Errorf("vsphere VM names reach %d chars (prefix %q + role/index), above the %d-char limit; "+
+			"shorten RESOURCE_NAME", longest, prefix, vsphereMaxVMNameLen)
+	}
+
+	return nil
+}
+
 // configureVsphereTFVars writes run-specific values and env overrides into the vSphere vars.tfvars.
 func configureVsphereTFVars(config *driver.InfraConfig) error {
 	path := config.InfraProvisioner.Terraform.TFVarsPath
@@ -106,6 +149,10 @@ func configureVsphereTFVars(config *driver.InfraConfig) error {
 	prefix, err := vsphereHostnamePrefix(config.ResourceName, config.Product, config.InfraProvisioner.UniqueID)
 	if err != nil {
 		return err
+	}
+
+	if lenErr := validateVsphereVMNameLen(prefix); lenErr != nil {
+		return lenErr
 	}
 
 	strVars := []struct{ key, value string }{

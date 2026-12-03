@@ -226,3 +226,33 @@ func TestAWSTemplateStaysAtOriginalPath(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateVsphereVMNameLen(t *testing.T) {
+	vsphereConfig(t, "")
+	t.Setenv("NO_OF_SERVER_NODES", "1")
+	t.Setenv("NO_OF_WORKER_NODES", "12")
+
+	// Longest tail is "etcd-cp-worker-0" (16), so a 46-char prefix fits exactly: 46+1+16 = 63.
+	if err := validateVsphereVMNameLen(strings.Repeat("a", 46)); err != nil {
+		t.Errorf("name of exactly 63 chars rejected: %v", err)
+	}
+	if err := validateVsphereVMNameLen(strings.Repeat("a", 47)); err == nil {
+		t.Error("64-char VM name accepted; tofu apply would fail on it")
+	}
+
+	// Without env topology the worst-case role group is assumed.
+	t.Setenv("NO_OF_SERVER_NODES", "")
+	t.Setenv("NO_OF_WORKER_NODES", "")
+	if err := validateVsphereVMNameLen(strings.Repeat("a", 46)); err == nil {
+		t.Error("worst-case name over the limit accepted")
+	}
+}
+
+func TestConfigureVsphereTFVarsRejectsOverlongResourceName(t *testing.T) {
+	cfg := vsphereConfig(t, "")
+	t.Setenv("NO_OF_SERVER_NODES", "")
+	cfg.ResourceName = strings.Repeat("a", 60)
+	if err := configureVsphereTFVars(cfg); err == nil {
+		t.Fatal("overlong resource name accepted")
+	}
+}
