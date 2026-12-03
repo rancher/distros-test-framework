@@ -1318,7 +1318,8 @@ func waitRancherIdle(when string, quiet time.Duration, timeout string) {
 			"--ignore-not-found", "-o", "jsonpath={.value}/{.default}")
 		g.Expect(err).NotTo(HaveOccurred())
 		pods, err := rancherKubectl("get", "pods", "-n", "cattle-system", "-o",
-			"jsonpath={range .items[*]}{.metadata.name}={.status.phase}{\"\\n\"}{end}")
+			"jsonpath={range .items[*]}{.metadata.name}={.status.phase}="+
+				"{.status.containerStatuses[?(@.name==\"helm\")].state.terminated.reason}{\"\\n\"}{end}")
 		g.Expect(err).NotTo(HaveOccurred())
 		unsettled, running := unsettledApps(apps, turtlesVersion(feature, want)), runningHelmOperations(pods)
 		busy := append(append([]string{}, unsettled...), running...)
@@ -1366,13 +1367,18 @@ func stuckReleases(unsettled, running []string) []string {
 	return stuck
 }
 
-// runningHelmOperations returns the "name=phase" lines of helm-operation pods that are still starting or running.
+// runningHelmOperations returns the helm-operation pods ("name=phase=helmTerminatedReason") whose helm
+// container hasn't finished. A failed operation keeps its sidecar, so the pod stays Running after helm exits.
 func runningHelmOperations(pods string) []string {
 	var running []string
 	for _, line := range strings.Fields(pods) {
-		name, phase, _ := strings.Cut(line, "=")
-		if strings.HasPrefix(name, "helm-operation-") && (phase == "Pending" || phase == "Running") {
-			running = append(running, line)
+		name, rest, _ := strings.Cut(line, "=")
+		phase, helmTerminated, _ := strings.Cut(rest, "=")
+		if !strings.HasPrefix(name, "helm-operation-") {
+			continue
+		}
+		if phase == "Pending" || (phase == "Running" && helmTerminated == "") {
+			running = append(running, name+"="+phase)
 		}
 	}
 

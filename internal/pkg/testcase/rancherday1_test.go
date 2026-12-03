@@ -217,8 +217,10 @@ func TestRPMTargets(t *testing.T) {
 }
 
 func TestRunningHelmOperations(t *testing.T) {
-	pods := "helm-operation-a=Running\nhelm-operation-b=Unknown\nhelm-operation-c=Pending\n" +
-		"helm-operation-d=Succeeded\nrancher-57b559bfb5-x=Running\n"
+	pods := "helm-operation-a=Running=\nhelm-operation-b=Unknown=\nhelm-operation-c=Pending=\n" +
+		"helm-operation-d=Succeeded=Completed\nrancher-57b559bfb5-x=Running=\n" +
+		// archive 21: helm exited with an error but the sidecar keeps the pod Running ("1/2 Error").
+		"helm-operation-mhvf9=Running=Error\n"
 	got := runningHelmOperations(pods)
 	if want := []string{"helm-operation-a=Running", "helm-operation-c=Pending"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("runningHelmOperations = %q, want %q", got, want)
