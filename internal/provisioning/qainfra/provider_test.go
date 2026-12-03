@@ -256,3 +256,18 @@ func TestConfigureVsphereTFVarsRejectsOverlongResourceName(t *testing.T) {
 		t.Fatal("overlong resource name accepted")
 	}
 }
+
+func TestConfigureVsphereIgnoresAWSKeysInSharedTFVars(t *testing.T) {
+	cfg := vsphereConfig(t, "aws_region = \"us-east-2\"\nvsphere_network = \"net\"\n")
+	cfg.InfraProvisioner.TFNodeSource = filepath.Dir(cfg.InfraProvisioner.Terraform.TFVarsPath)
+	t.Setenv("NO_OF_SERVER_NODES", "")
+	t.Setenv("AWS_ACCESS_KEY_ID", "AKIA_SENTINEL")
+
+	if err := configureVsphere(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Cluster.Aws.Region != "" || cfg.Cluster.Aws.AccessKeyID != "" {
+		t.Errorf("vsphere run picked up AWS settings (region=%q, key set=%t)",
+			cfg.Cluster.Aws.Region, cfg.Cluster.Aws.AccessKeyID != "")
+	}
+}

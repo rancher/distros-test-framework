@@ -260,22 +260,10 @@ func configureTerraformFiles(config *driver.InfraConfig) error {
 	return nil
 }
 
-// configureVsphere finishes the vSphere run config; it has no AWS-only steps (EIP, LB prefix limits, region).
+// configureVsphere finishes the vSphere run config. It never loads AWS fields into Cluster.Aws,
+// because isAWSCluster treats a set region as an AWS run.
 func configureVsphere(config *driver.InfraConfig) error {
-	if err := configureVsphereTFVars(config); err != nil {
-		return err
-	}
-
-	if err := loadQAInfraTFVars(
-		config.Cluster,
-		config.InfraProvisioner.AirgapSetup,
-		config.InfraProvisioner.ProxySetup,
-		config.InfraProvisioner.TFNodeSource,
-	); err != nil {
-		resources.LogLevel("warn", "Failed to load vars configuration: %v", err)
-	}
-
-	return nil
+	return configureVsphereTFVars(config)
 }
 
 // threadRuntimeEnvIntoTFVars copies runtime env overrides (AMI, SSH user, instance
