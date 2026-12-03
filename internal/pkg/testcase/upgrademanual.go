@@ -36,7 +36,7 @@ func TestUpgradeClusterManual(cluster *driver.Cluster, k8sClient *k8s.Client, ve
 
 	// Initialize aws client in case reboot is needed for slemicro
 	resources.LogLevel("debug", "Testing Node OS: %s", cluster.NodeOS)
-	awsClient := getAwsClient(cluster)
+	awsClient := optionalAwsClient(cluster)
 
 	// Upgrades server nodes sequentially
 	if cluster.NumServers > 0 {

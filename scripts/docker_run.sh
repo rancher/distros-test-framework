@@ -8,8 +8,16 @@ trap 'echo "Error on line $LINENO: $BASH_COMMAND"' ERR
 # shellcheck source=/dev/null
 source ./config/.env
 
-# Refuse to launch if AWS credentials weren't exported.
-if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+USE_VSPHERE=false
+[[ "${QA_INFRA_PROVIDER:-aws}" == "vsphere" ]] && USE_VSPHERE=true
+
+# Refuse to launch if the selected provider's credentials weren't exported.
+if [ "$USE_VSPHERE" = true ]; then
+    if [ -z "${VSPHERE_SERVER:-}" ] || [ -z "${VSPHERE_USER:-}" ] || [ -z "${VSPHERE_PASSWORD:-}" ]; then
+        echo "ERROR: VSPHERE_SERVER / VSPHERE_USER / VSPHERE_PASSWORD must be exported in the shell" >&2
+        exit 1
+    fi
+elif [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
     echo "ERROR: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY must be exported in the shell" >&2
     echo "  Local: export AWS_ACCESS_KEY_ID=\$(aws configure get aws_access_key_id)" >&2
     echo "         export AWS_SECRET_ACCESS_KEY=\$(aws configure get aws_secret_access_key)" >&2
@@ -23,14 +31,22 @@ CONTAINER_ROOT="/go/src/github.com/rancher/distros-test-framework"
 KEY_CONTAINER_PATH="${CONTAINER_ROOT}/config/.ssh/aws_key.pem"
 RUNTIME_INPUT_DIR="/run/dtf"
 
-# Write AWS credentials to a temp env file instead of passing them on the CLI.
+# Write provider credentials to a temp env file instead of passing them on the CLI.
 AWS_ENV_FILE=$(mktemp /tmp/aws-env-XXXXXX)
 chmod 600 "$AWS_ENV_FILE"
 trap 'rm -f "$AWS_ENV_FILE"' EXIT
+if [ "$USE_VSPHERE" = true ]; then
+cat > "$AWS_ENV_FILE" <<EOF
+VSPHERE_SERVER=${VSPHERE_SERVER}
+VSPHERE_USER=${VSPHERE_USER}
+VSPHERE_PASSWORD=${VSPHERE_PASSWORD}
+EOF
+else
 cat > "$AWS_ENV_FILE" <<EOF
 AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID}
 AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY}
 EOF
+fi
 
 DOCKER_RUNTIME_ARGS=(
   --env-file "$AWS_ENV_FILE"

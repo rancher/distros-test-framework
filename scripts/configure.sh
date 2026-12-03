@@ -25,6 +25,9 @@ trap 'rm -f "$env_tmp"' EXIT
     write_env AWS_SESSION_TOKEN "${AWS_SESSION_TOKEN:-}"
     write_env AWS_REGION "${AWS_REGION:-}"
     write_env AWS_DEFAULT_REGION "${AWS_DEFAULT_REGION:-}"
+    write_env VSPHERE_SERVER "${VSPHERE_SERVER:-}"
+    write_env VSPHERE_USER "${VSPHERE_USER:-}"
+    write_env VSPHERE_PASSWORD "${VSPHERE_PASSWORD:-}"
 } > "$env_tmp"
 chmod 600 "$env_tmp"
 mv -f "$env_tmp" .env
