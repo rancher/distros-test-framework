@@ -46,8 +46,9 @@ type RancherDay1Config struct {
 	ResourceName    string
 	ProvisionNodes  [][]string // roles per custom cluster node, from rancher.ParseLayout
 	ImportNodes     [][]string // roles per imported cluster node; servers first
-	// RunProvision and RunImport select the provision+snapshot/restore and import+upgrade workflows.
-	RunProvision, RunImport bool
+	// RunProvision and RunImport select the provision and import+upgrade workflows; RunSnapshot adds the
+	// etcd snapshot/restore of the provisioned cluster.
+	RunProvision, RunImport, RunSnapshot bool
 	// RunReboot selects the host cluster reboot check.
 	RunReboot    bool
 	ProvisionCNI string // rke2 cni the custom cluster must run, resolved against KDM
@@ -292,7 +293,7 @@ func (r *RancherDay1) ProvisionCustom() {
 
 // SnapshotCustom writes a marker ConfigMap and takes an on-demand etcd snapshot that contains it.
 func (r *RancherDay1) SnapshotCustom() {
-	r.requireCustom()
+	r.requireSnapshotRun()
 	kubectl := downstreamKubectl(r.Product)
 	markerCmd := kubectl + " delete configmap " + day1Marker + " -n default --ignore-not-found && " +
 		kubectl + " create configmap " + day1Marker + " -n default --from-literal=phase=before-snapshot"
@@ -319,7 +320,7 @@ func (r *RancherDay1) SnapshotCustom() {
 
 // RestoreCustom deletes the marker, restores the snapshot and checks the marker is back.
 func (r *RancherDay1) RestoreCustom() {
-	r.requireCustom()
+	r.requireSnapshotRun()
 	if r.snapshot == "" {
 		Skip("no etcd snapshot was taken")
 	}
@@ -805,10 +806,10 @@ func (r *RancherDay1) requireAPI() {
 	}
 }
 
-// requireProvisionRun skips the provision+snapshot/restore workflow when the run deselected it.
+// requireProvisionRun skips the provision workflow (and its snapshot/restore) when the run deselected it.
 func (r *RancherDay1) requireProvisionRun() {
 	if !r.RunProvision {
-		Skip("provision+snapshot/restore workflow not selected (runProvision=false)")
+		Skip("provision workflow not selected (runProvision=false)")
 	}
 	r.requireAPI()
 }
@@ -819,6 +820,14 @@ func (r *RancherDay1) requireImportRun() {
 		Skip("import+upgrade workflow not selected (runImport=false)")
 	}
 	r.requireAPI()
+}
+
+// requireSnapshotRun skips the etcd snapshot/restore steps when the run deselected them, e.g. GA post-release.
+func (r *RancherDay1) requireSnapshotRun() {
+	if !r.RunSnapshot {
+		Skip("etcd snapshot/restore not selected (runSnapshot=false)")
+	}
+	r.requireCustom()
 }
 
 func (r *RancherDay1) requireCustom() {

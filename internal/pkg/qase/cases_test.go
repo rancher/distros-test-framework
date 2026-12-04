@@ -1,6 +1,7 @@
 package qase
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -41,6 +42,18 @@ func TestCaseResults(t *testing.T) {
 	if *got.caseID != 169 || got.comment.Get() == nil || !strings.Contains(*got.comment.Get(), "timed out") ||
 		got.time.Get() == nil || *got.time.Get() != 10 {
 		t.Errorf("case 169 must carry the failure and the summed time: %v, %v", got.comment.Get(), got.time.Get())
+	}
+}
+
+func TestCaseSpecsMinus(t *testing.T) {
+	cases := CaseSpecs{176: {"snapshot", "restore"}, 216: {"load", "provision", "snapshot", "restore"}, 171: {"deploy"}}
+	got := cases.Minus("snapshot", "restore")
+	want := CaseSpecs{216: {"load", "provision"}, 171: {"deploy"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Minus = %v, want %v", got, want)
+	}
+	if len(cases[216]) != 4 {
+		t.Fatal("Minus must leave the original alone")
 	}
 }
 

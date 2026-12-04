@@ -45,6 +45,7 @@ var (
 	runProvision    bool
 	runImport       bool
 	runReboot       bool
+	runSnapshot     bool
 	releaseChecks   bool
 	qaseCaseSet     string
 )
@@ -67,6 +68,7 @@ var envFlags = map[string]string{
 	"runProvision":               "RUN_PROVISION",
 	"runImport":                  "RUN_IMPORT",
 	"runReboot":                  "RUN_REBOOT",
+	"runSnapshot":                "RUN_SNAPSHOT",
 	"releaseChecks":              "RELEASE_CHECKS",
 	"qaseCaseSet":                "QASE_CASE_SET",
 	"importCni":                  "IMPORT_CNI",
@@ -100,7 +102,9 @@ func TestMain(m *testing.M) {
 	flag.StringVar(&importWorker, "importWorkerFlags", "", "rke2 only: standalone agent config.yaml lines")
 	flag.StringVar(&importFiles, "importOptionalFiles", "",
 		"rke2 only: space-separated dest,url[,sha256] files fetched on standalone servers before rke2 starts")
-	flag.BoolVar(&runProvision, "runProvision", true, "run the custom cluster provision+snapshot/restore workflow")
+	flag.BoolVar(&runProvision, "runProvision", true, "run the custom cluster provision workflow")
+	flag.BoolVar(&runSnapshot, "runSnapshot", true,
+		"take an etcd snapshot of the provisioned custom cluster and restore it (needs runProvision)")
 	flag.BoolVar(&runImport, "runImport", true, "run the standalone cluster import+upgrade workflow")
 	flag.BoolVar(&runReboot, "runReboot", true, "reboot the host cluster nodes and check Rancher comes back")
 	flag.BoolVar(&releaseChecks, "releaseChecks", true,
@@ -132,14 +136,14 @@ func TestMain(m *testing.M) {
 	day1Cfg := testcase.RancherDay1Config{
 		Product: cfg.Product, Version: version,
 		PreviousVersion: previousVersion, ResourceName: cfg.ResourceName, ForcePasswordChange: forceReset,
-		RunProvision: runProvision, RunImport: runImport, RunReboot: runReboot,
+		RunProvision: runProvision, RunImport: runImport, RunReboot: runReboot, RunSnapshot: runSnapshot,
 	}
 	if _, ok := qaseCaseSets[qaseCaseSet]; !ok {
 		resources.LogLevel("error", "qaseCaseSet must be rc or postrelease, got %q\n", qaseCaseSet)
 		os.Exit(1)
 	}
-	resources.LogLevel("info", "Workflows: provision+snapshot/restore=%t, import+upgrade=%t, host reboot=%t; "+
-		"Qase case set %s", runProvision, runImport, runReboot, qaseCaseSet)
+	resources.LogLevel("info", "Workflows: provision=%t, snapshot/restore=%t, import+upgrade=%t, host reboot=%t; "+
+		"Qase case set %s", runProvision, runProvision && runSnapshot, runImport, runReboot, qaseCaseSet)
 	day1Cfg.ProvisionNodes, day1Cfg.ImportNodes = parseLayouts()
 	validateNodeOptions(&day1Cfg)
 	validateDay1(&day1Cfg)
@@ -354,7 +358,8 @@ var qaseCaseSets = map[string]qase.CaseSpecs{
 	},
 }
 
-// reportedCases is the selected case set minus the cases of deselected workflows, which never ran.
+// reportedCases is the selected case set minus the cases of deselected workflows, which never ran,
+// and minus the snapshot/restore specs when that optional step is off.
 func reportedCases() qase.CaseSpecs {
 	var off []string
 	if !runProvision {
@@ -367,7 +372,13 @@ func reportedCases() qase.CaseSpecs {
 		off = append(off, specReboot)
 	}
 
-	return qaseCaseSets[qaseCaseSet].Without(off...)
+	cases := qaseCaseSets[qaseCaseSet].Without(off...)
+	if !runSnapshot {
+		// Optional steps: cases are reported on the specs that ran (e.g. postrelease 216 = KDM, dropdown, provision).
+		cases = cases.Minus(specSnapshot, specRestore)
+	}
+
+	return cases
 }
 
 // One suite covers several Qase cases, so results go per case instead of to QASE_TEST_CASE_ID.

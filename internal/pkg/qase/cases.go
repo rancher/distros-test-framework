@@ -41,6 +41,29 @@ func (cs CaseSpecs) Without(specs ...string) CaseSpecs {
 	return kept
 }
 
+// Minus removes specs from every case and drops the cases left empty, so a case that also covers
+// deselected optional steps is still reported on the specs that ran.
+func (cs CaseSpecs) Minus(specs ...string) CaseSpecs {
+	drop := make(map[string]bool, len(specs))
+	for _, s := range specs {
+		drop[s] = true
+	}
+	kept := CaseSpecs{}
+	for id, names := range cs {
+		var rest []string
+		for _, n := range names {
+			if !drop[n] {
+				rest = append(rest, n)
+			}
+		}
+		if len(rest) > 0 {
+			kept[id] = rest
+		}
+	}
+
+	return kept
+}
+
 // SpecReportCaseResults reports one result per case into QASE_RUN_ID, for suites that cover several cases.
 func (c Client) SpecReportCaseResults(
 	ctx context.Context, cluster *driver.Cluster, report *ginkgo.Report, cases CaseSpecs, reportSummary string,
