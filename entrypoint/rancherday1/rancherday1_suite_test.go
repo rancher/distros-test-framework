@@ -1,0 +1,402 @@
+package rancherday1
+
+import (
+	"context"
+	"flag"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rancher/distros-test-framework/config"
+	"github.com/rancher/distros-test-framework/entrypoint"
+	"github.com/rancher/distros-test-framework/internal/pkg/customflag"
+	"github.com/rancher/distros-test-framework/internal/pkg/qase"
+	"github.com/rancher/distros-test-framework/internal/pkg/rancher"
+	"github.com/rancher/distros-test-framework/internal/pkg/testcase"
+	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
+	"github.com/rancher/distros-test-framework/internal/resources"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var (
+	cluster         *driver.Cluster
+	infraConfig     *driver.InfraConfig
+	flags           *customflag.FlagConfig
+	cfg             *config.Env
+	day1            *testcase.RancherDay1
+	reportSummary   string
+	reportErr       error
+	err             error
+	kdmSource       string
+	version         string
+	previousVersion string
+	provisionNodes  string
+	importNodes     string
+	forceReset      bool
+	provisionCNI    string
+	importCNI       string
+	importServer    string
+	importWorker    string
+	importFiles     string
+	runProvision    bool
+	runImport       bool
+	runReboot       bool
+	runSnapshot     bool
+	releaseChecks   bool
+	qaseCaseSet     string
+)
+
+// envFlags maps suite flags to config/.env variables used when the flag is not on the command line.
+var envFlags = map[string]string{
+	"destroy":                    "DESTROY",
+	"certManagerVersion":         "CERT_MANAGER_VERSION",
+	"chartsVersion":              "CHARTS_VERSION",
+	"chartsRepoName":             "CHARTS_REPO_NAME",
+	"chartsRepoUrl":              "CHARTS_REPO_URL",
+	"chartsArgs":                 "CHARTS_ARGS",
+	"kdmSource":                  "KDM_SOURCE",
+	"k8sVersion":                 "K8S_VERSION",
+	"k8sPreviousVersion":         "K8S_PREVIOUS_VERSION",
+	"provisionNodes":             "PROVISION_NODES",
+	"importNodes":                "IMPORT_NODES",
+	"rancherForcePasswordChange": "RANCHER_FORCE_PASSWORD_CHANGE",
+	"provisionCni":               "PROVISION_CNI",
+	"runProvision":               "RUN_PROVISION",
+	"runImport":                  "RUN_IMPORT",
+	"runReboot":                  "RUN_REBOOT",
+	"runSnapshot":                "RUN_SNAPSHOT",
+	"releaseChecks":              "RELEASE_CHECKS",
+	"qaseCaseSet":                "QASE_CASE_SET",
+	"importCni":                  "IMPORT_CNI",
+	"importServerFlags":          "IMPORT_SERVER_FLAGS",
+	"importWorkerFlags":          "IMPORT_WORKER_FLAGS",
+	"importOptionalFiles":        "IMPORT_OPTIONAL_FILES",
+}
+
+func TestMain(m *testing.M) {
+	flags = &customflag.ServiceFlag
+	flag.Var(&flags.Destroy, "destroy", "Destroy cluster after test")
+	flag.StringVar(&flags.CertManager.Version, "certManagerVersion", "v1.16.1", "cert-manager version")
+	flag.StringVar(&flags.Charts.Version, "chartsVersion", "", "rancher helm chart version")
+	flag.StringVar(&flags.Charts.RepoName, "chartsRepoName", "", "rancher helm chart repo name")
+	flag.StringVar(&flags.Charts.RepoUrl, "chartsRepoUrl", "", "rancher helm chart repo url")
+	flag.StringVar(&flags.Charts.Args, "chartsArgs", "", "rancher helm additional args, comma separated")
+	flag.StringVar(&kdmSource, "kdmSource", "", "KDM data.json https URL or kontainer-driver-metadata PR URL")
+	flag.StringVar(&version, "k8sVersion", "",
+		"optional; must equal INSTALL_VERSION, the RC the host cluster, custom cluster and imported upgrade run")
+	flag.StringVar(&previousVersion, "k8sPreviousVersion", "", "released version the imported cluster starts on")
+	flag.StringVar(&provisionNodes, "provisionNodes", rancher.DefaultCustomLayout,
+		"custom cluster nodes as roles:count groups, roles joined by + (etcd, controlplane|cp, worker)")
+	flag.StringVar(&importNodes, "importNodes", rancher.DefaultImportLayout,
+		"imported cluster nodes: etcd+controlplane:N servers, then worker:N agents")
+	flag.BoolVar(&forceReset, "rancherForcePasswordChange", true,
+		"with destroy=false, make Rancher ask for a new admin password at the next UI login")
+	flag.StringVar(&provisionCNI, "provisionCni", "", "rke2 only: custom cluster cni, e.g. cilium; empty is the rke2 default")
+	flag.StringVar(&importCNI, "importCni", "", "rke2 only: standalone cluster cni; empty is the rke2 default")
+	flag.StringVar(&importServer, "importServerFlags", "",
+		`rke2 only: standalone server config.yaml lines, e.g. "profile: cis\npod-security-admission-config-file: /x"`)
+	flag.StringVar(&importWorker, "importWorkerFlags", "", "rke2 only: standalone agent config.yaml lines")
+	flag.StringVar(&importFiles, "importOptionalFiles", "",
+		"rke2 only: space-separated dest,url[,sha256] files fetched on standalone servers before rke2 starts")
+	flag.BoolVar(&runProvision, "runProvision", true, "run the custom cluster provision workflow")
+	flag.BoolVar(&runSnapshot, "runSnapshot", true,
+		"take an etcd snapshot of the provisioned custom cluster and restore it (needs runProvision)")
+	flag.BoolVar(&runImport, "runImport", true, "run the standalone cluster import+upgrade workflow")
+	flag.BoolVar(&runReboot, "runReboot", true, "reboot the host cluster nodes and check Rancher comes back")
+	flag.BoolVar(&releaseChecks, "releaseChecks", true,
+		"run scripts/release_checks.sh for the version under test before creating infrastructure")
+	flag.StringVar(&qaseCaseSet, "qaseCaseSet", "rc",
+		"Qase cases to report with REPORT_TO_QASE=true: rc (169,171,173,176,195) or postrelease (216,281)")
+	flag.Parse()
+
+	cfg, err = config.AddEnv()
+	if err != nil {
+		resources.LogLevel("error", "error adding env vars: %w\n", err)
+		os.Exit(1)
+	}
+	// config/.env is only loaded by AddEnv, so flags fall back to it afterwards.
+	if err = customflag.FillFromEnv(flag.CommandLine, envFlags); err != nil {
+		resources.LogLevel("error", "%v\n", err)
+		os.Exit(1)
+	}
+	customflag.ValidateVersionFormat()
+	customflag.ValidateRancherChartsFlags()
+
+	// The host cluster (INSTALL_VERSION) runs the RC under test; the day-1 clusters use the same version.
+	if version, err = rancher.VersionUnderTest(cfg.InstallVersion, version); err != nil {
+		resources.LogLevel("error", "%v\n", err)
+		os.Exit(1)
+	}
+
+	// Check the layouts and data.json before paying for infrastructure.
+	day1Cfg := testcase.RancherDay1Config{
+		Product: cfg.Product, Version: version,
+		PreviousVersion: previousVersion, ResourceName: cfg.ResourceName, ForcePasswordChange: forceReset,
+		RunProvision: runProvision, RunImport: runImport, RunReboot: runReboot, RunSnapshot: runSnapshot,
+	}
+	if _, ok := qaseCaseSets[qaseCaseSet]; !ok {
+		resources.LogLevel("error", "qaseCaseSet must be rc or postrelease, got %q\n", qaseCaseSet)
+		os.Exit(1)
+	}
+	resources.LogLevel("info", "Workflows: provision=%t, snapshot/restore=%t, import+upgrade=%t, host reboot=%t; "+
+		"Qase case set %s", runProvision, runProvision && runSnapshot, runImport, runReboot, qaseCaseSet)
+	day1Cfg.ProvisionNodes, day1Cfg.ImportNodes = parseLayouts()
+	validateNodeOptions(&day1Cfg)
+	validateDay1(&day1Cfg)
+	entrypoint.ValidateRancherDeploy(cfg, flags)
+	checkReleaseArtifacts(version)
+	cluster, infraConfig = entrypoint.SetupClusterInfra(cfg)
+	day1 = testcase.NewRancherDay1(cluster, &day1Cfg)
+	os.Exit(m.Run())
+}
+
+func TestRancherDay1Suite(t *testing.T) {
+	RegisterFailHandler(entrypoint.FailWithReport)
+
+	// A full run outlasts Ginkgo's 1h default; follow -timeout (Jenkins TIMEOUT) instead.
+	suiteConfig, reporterConfig := GinkgoConfiguration()
+	deadline, hasDeadline := t.Deadline()
+	suiteConfig.Timeout = customflag.SuiteTimeout(suiteConfig.Timeout,
+		customflag.FlagGiven(flag.CommandLine, "ginkgo.timeout"), deadline, hasDeadline, time.Now(), 10*time.Minute)
+	resources.LogLevel("info", "Ginkgo suite timeout %s", suiteConfig.Timeout)
+
+	RunSpecs(t, "Rancher Day-1 Operations Test Suite", suiteConfig, reporterConfig)
+}
+
+// checkReleaseArtifacts fails the run before provisioning when a build of the version is not published,
+// e.g. an rke2-upgrade image missing from the staging registry, which would only fail the upgrade spec.
+func checkReleaseArtifacts(version string) {
+	if !releaseChecks {
+		resources.LogLevel("info", "Release artifact checks skipped (releaseChecks=false)")
+		return
+	}
+	script := filepath.Join(resources.BasePath(), "scripts", "release_checks.sh")
+	// The host nodes install INSTALL_VERSION from RPMs on RHEL/SLES 16, so their repository is checked too.
+	rpmTargets := testcase.RPMTargets(cfg.Product, cfg.NodeOS, cfg.Arch, os.Getenv("INSTALL_METHOD"))
+	out, err := testcase.CheckReleaseArtifacts(script, version, rpmTargets, 15*time.Minute)
+	resources.LogLevel("info", "Release artifact checks for %s (RPM targets %q):\n%s", version, rpmTargets,
+		strings.TrimSpace(out))
+	if err != nil {
+		resources.LogLevel("error", "release artifacts for %s are incomplete (%v); "+
+			"see the FAILURE SUMMARY above, or set RELEASE_CHECKS=false to skip\n", version, err)
+		os.Exit(1)
+	}
+}
+
+func parseLayouts() (custom, imported [][]string) {
+	custom, err := rancher.ParseLayout(provisionNodes)
+	if err == nil {
+		err = rancher.ValidateCustomLayout(custom)
+	}
+	if err != nil {
+		resources.LogLevel("error", "provisionNodes: %v\n", err)
+		os.Exit(1)
+	}
+
+	imported, err = rancher.ParseLayout(importNodes)
+	if err == nil {
+		err = rancher.ValidateImportLayout(imported)
+	}
+	if err != nil {
+		resources.LogLevel("error", "importNodes: %v\n", err)
+		os.Exit(1)
+	}
+	resources.LogLevel("info", "Provision cluster nodes %q, imported cluster nodes %q", provisionNodes, importNodes)
+
+	return custom, imported
+}
+
+// validateNodeOptions checks the rke2-only cni, flags and files options and fills them into cfg.
+func validateNodeOptions(cfg *testcase.RancherDay1Config) {
+	fail := func(format string, args ...any) {
+		resources.LogLevel("error", format+"\n", args...)
+		os.Exit(1)
+	}
+	if cfg.Product != "rke2" && importServer+importWorker+importFiles != "" {
+		fail("importServerFlags, importWorkerFlags and importOptionalFiles are rke2-only")
+	}
+	for name, cni := range map[string]string{"provisionCni": provisionCNI, "importCni": importCNI} {
+		if verr := rancher.ValidateCNI(cfg.Product, cni); verr != nil {
+			fail("%s: %v", name, verr)
+		}
+	}
+	cfg.ProvisionCNI, cfg.ImportCNI = provisionCNI, importCNI
+
+	var perr error
+	if cfg.ImportServerFlags, perr = rancher.ParseFlags(importServer); perr != nil {
+		fail("importServerFlags: %v", perr)
+	}
+	if cfg.ImportWorkerFlags, perr = rancher.ParseFlags(importWorker); perr != nil {
+		fail("importWorkerFlags: %v", perr)
+	}
+	// Fail before provisioning if the flags collide with config the test writes itself.
+	owned := map[string]any{"server": "", "token": "", "cluster-init": true}
+	if importCNI != "" {
+		owned["cni"] = importCNI
+	}
+	if _, perr = rancher.NodeConfig(cfg.ImportServerFlags, owned); perr != nil {
+		fail("importServerFlags: %v", perr)
+	}
+	if _, perr = rancher.NodeConfig(cfg.ImportWorkerFlags, map[string]any{"server": "", "token": ""}); perr != nil {
+		fail("importWorkerFlags: %v", perr)
+	}
+	if cfg.ImportOptionalFiles, perr = rancher.ParseOptionalFiles(importFiles); perr != nil {
+		fail("importOptionalFiles: %v", perr)
+	}
+}
+
+// validateDay1 checks the versions against data.json, sets cfg.DataURL and resolves the rke2 CNIs.
+func validateDay1(cfg *testcase.RancherDay1Config) {
+	product := cfg.Product
+	if kdmSource == "" || version == "" {
+		resources.LogLevel("error", "kdmSource and INSTALL_VERSION are required\n")
+		os.Exit(1)
+	}
+	versions := []string{version}
+	if cfg.RunImport {
+		// Only the import+upgrade workflow starts a cluster on the previous release.
+		if previousVersion == "" {
+			resources.LogLevel("error", "k8sPreviousVersion is required when runImport=true\n")
+			os.Exit(1)
+		}
+		versions = append(versions, previousVersion)
+	}
+	for _, v := range versions {
+		if verr := rancher.ValidateVersion(product, v); verr != nil {
+			resources.LogLevel("error", "%v\n", verr)
+			os.Exit(1)
+		}
+	}
+	// The imported cluster is upgraded to the RC, so a newer or equal start would be a downgrade.
+	if cfg.RunImport && (strings.Contains(previousVersion, "-rc") || !rancher.OlderRelease(previousVersion, version)) {
+		resources.LogLevel("error", "k8sPreviousVersion %s must be a released version older than INSTALL_VERSION %s\n",
+			previousVersion, version)
+		os.Exit(1)
+	}
+
+	ctx := context.Background()
+	dataURL, baseBranch, rerr := rancher.ResolveDataURL(ctx, rancher.GitHubAPI, kdmSource)
+	if rerr == nil && baseBranch != "" {
+		// A PR for another Rancher line would test KDM data that this Rancher never reads.
+		rerr = rancher.CheckKDMBranch(baseBranch, flags.Charts.Version)
+	}
+	if rerr != nil {
+		resources.LogLevel("error", "%v\n", rerr)
+		os.Exit(1)
+	}
+	cfg.KDMSource, cfg.KDMBranch = kdmSource, baseBranch
+	releases, ferr := rancher.FetchReleases(ctx, dataURL, product)
+	if ferr != nil {
+		resources.LogLevel("error", "%v\n", ferr)
+		os.Exit(1)
+	}
+	rels := map[string]rancher.Release{}
+	for _, v := range versions {
+		rel, ok := rancher.FindRelease(releases, v)
+		if !ok {
+			resources.LogLevel("error", "%s is not in %s\n", v, dataURL)
+			os.Exit(1)
+		}
+		rels[v] = rel
+		resources.LogLevel("info", "KDM %s: rancher %s..%s", v, rel.MinChannelServerVersion, rel.MaxChannelServerVersion)
+	}
+	resources.LogLevel("info", "Using KDM data %s", dataURL)
+	cfg.DataURL = dataURL
+	if product == "rke2" {
+		resolveCNIs(cfg, rels[version], rels[previousVersion])
+	}
+}
+
+// resolveCNIs picks the CNI each selected rke2 workflow's cluster must run. An empty provisionCni takes
+// KDM's default, which the dashboard preselects; the standalone cluster defaults to rke2's own, canal.
+func resolveCNIs(cfg *testcase.RancherDay1Config, current, previous rancher.Release) {
+	var err error
+	if cfg.RunProvision {
+		cfg.ProvisionCNI, err = rancher.ResolveCNI(&current, provisionCNI, current.ServerArgs.CNI.Default)
+		if err != nil {
+			resources.LogLevel("error", "provisionCni: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	if cfg.RunImport {
+		importChoice := importCNI
+		if importChoice == "" {
+			importChoice = rancher.FlagsCNI(cfg.ImportServerFlags)
+		}
+		if cfg.ImportCNI, err = rancher.ResolveCNI(&previous, importChoice, "canal"); err != nil {
+			resources.LogLevel("error", "importCni: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	resources.LogLevel("debug", "Provision cluster cni %q (KDM default %q); standalone cluster cni %q",
+		cfg.ProvisionCNI, current.ServerArgs.CNI.Default, cfg.ImportCNI)
+}
+
+// qaseCaseSets maps each Qase case to its specs, per job kind; a case passes only when all of them pass.
+var qaseCaseSets = map[string]qase.CaseSpecs{
+	"rc": {
+		// 171 Install on a Cluster: host cluster, cert-manager and Rancher, then a host reboot.
+		171: {specStartUp, specNodes, specPods, specCertManager, specRancher, specConnect, specReboot},
+		// 195 KDM PR against the Rancher line's branch.
+		195: {specKDMSource, specLoadKDM},
+		// 169 provision a custom cluster.
+		169: {specCreateDropdown, specProvision},
+		// 176 etcd snapshot and restore.
+		176: {specSnapshot, specRestore},
+		// 173 import a cluster and upgrade it through Rancher.
+		173: {specImport, specImportDropdown, specUpgrade},
+	},
+	"postrelease": {
+		// 281 install Rancher on the released version's cluster, then a host reboot.
+		281: {specStartUp, specNodes, specPods, specCertManager, specRancher, specConnect, specReboot},
+		// 216 provision a custom cluster on the released version, then etcd snapshot and restore.
+		216: {specLoadKDM, specCreateDropdown, specProvision, specSnapshot, specRestore},
+	},
+}
+
+// reportedCases is the selected case set minus the cases of deselected workflows, which never ran,
+// and minus the snapshot/restore specs when that optional step is off.
+func reportedCases() qase.CaseSpecs {
+	var off []string
+	if !runProvision {
+		off = append(off, specCreateDropdown, specProvision, specSnapshot, specRestore)
+	}
+	if !runImport {
+		off = append(off, specImport, specImportDropdown, specUpgrade)
+	}
+	if !runReboot {
+		off = append(off, specReboot)
+	}
+
+	cases := qaseCaseSets[qaseCaseSet].Without(off...)
+	if !runSnapshot {
+		// Optional steps: cases are reported on the specs that ran (e.g. postrelease 216 = KDM, dropdown, provision).
+		cases = cases.Minus(specSnapshot, specRestore)
+	}
+
+	return cases
+}
+
+// One suite covers several Qase cases, so results go per case instead of to QASE_TEST_CASE_ID.
+var _ = ReportAfterSuite("Rancher Day-1 Operations Test Suite", func(report Report) {
+	if !strings.EqualFold(os.Getenv("REPORT_TO_QASE"), "true") {
+		resources.LogLevel("info", "Qase reporting is not enabled")
+		return
+	}
+	client, qerr := qase.AddQase()
+	if qerr == nil {
+		qerr = client.SpecReportCaseResults(client.Ctx, cluster, &report, reportedCases(), reportSummary)
+	}
+	if qerr != nil {
+		resources.LogLevel("error", "report rancherday1 results to Qase: %v", qerr)
+	}
+})
+
+var _ = AfterSuite(func() {
+	day1.Cleanup(bool(flags.Destroy))
+	entrypoint.AfterSuite(&cluster, &infraConfig, &reportSummary, &reportErr)()
+})

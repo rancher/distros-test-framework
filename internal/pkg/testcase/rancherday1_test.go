@@ -1,0 +1,265 @@
+package testcase
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/onsi/gomega"
+)
+
+func TestWebhookRolledOut(t *testing.T) {
+	for status, want := range map[string]bool{
+		"3/3 1/1/1": true,
+		"2/3 1/1/1": false, // new spec not observed yet
+		"3/3 0/1/1": false, // old pod still serving
+		"3/3 1/0/1": false, // new pod not ready
+		"3/3 //1":   false, // jsonpath leaves empty fields while the pod starts
+		"":          false,
+		"1/1 0/0/0": false, // scaled to zero serves nothing
+	} {
+		if got := webhookRolledOut(status); got != want {
+			t.Errorf("webhookRolledOut(%q) = %v, want %v", status, got, want)
+		}
+	}
+}
+
+func TestTailLines(t *testing.T) {
+	if got := tailLines("a\nb", 5); got != "a\nb" {
+		t.Errorf("short output changed: %q", got)
+	}
+	if got := tailLines("1\n2\n3\n4", 2); got != "... (2 earlier lines)\n3\n4" {
+		t.Errorf("tailLines = %q", got)
+	}
+}
+
+func TestLogChange(t *testing.T) {
+	var last string
+	logChange(&last, "w", "ready=false")
+	logChange(&last, "w", "ready=false")
+	if last != "ready=false" {
+		t.Fatalf("last = %q", last)
+	}
+	logChange(&last, "w", "ready=true")
+	if last != "ready=true" {
+		t.Fatalf("state change not recorded: %q", last)
+	}
+}
+
+func TestCheckNodes(t *testing.T) {
+	const rc = "v1.37.3-rc1+k3s1"
+	if err := checkNodes("ip-1="+rc+"=True ip-2="+rc+"=True ", rc, 2); err != nil {
+		t.Fatalf("ready upgraded nodes: %v", err)
+	}
+	for listing, why := range map[string]string{
+		"ip-1=" + rc + "=True ip-2=" + rc + "=False":   "a node on the version but not Ready",
+		"ip-1=" + rc + "=True ip-2=" + rc + "=Unknown": "a node whose kubelet stopped reporting",
+		"ip-1=" + rc + "=True ip-2=" + rc + "=":        "a node without a Ready condition yet",
+		"ip-1=" + rc + "=True ip-2=v1.37.2+k3s1=True":  "a node not upgraded",
+		"ip-1=" + rc + "=True":                         "a missing node",
+		"":                                             "no nodes",
+	} {
+		if checkNodes(listing, rc, 2) == nil {
+			t.Errorf("checkNodes accepted %s: %q", why, listing)
+		}
+	}
+}
+
+// The snapshot/restore wait relies on StopTrying(...).Now() inside a func(g Gomega) poll ending the
+// wait at once with its message, instead of polling until the timeout.
+func TestStopTryingEndsWaitAtOnce(t *testing.T) {
+	var msg string
+	g := gomega.NewGomega(func(m string, _ ...int) { msg = m })
+	start := time.Now()
+	g.Eventually(func(g gomega.Gomega) {
+		gomega.StopTrying("rancher reports etcd snapshot create Failed").Now()
+		g.Expect(true).To(gomega.BeFalse())
+	}, "20m", "20s").Should(gomega.Succeed())
+	if elapsed := time.Since(start); elapsed > 5*time.Second || !strings.Contains(msg, "Failed") {
+		t.Fatalf("StopTrying took %s, message %q", elapsed, msg)
+	}
+}
+
+func TestUnreadyCattleDeployments(t *testing.T) {
+	out := "cattle-system/rancher=3/3\n" +
+		"cattle-provisioning-capi-system/capi-controller-manager=/1\n" + // no pod ready yet
+		"cattle-fleet-system/fleet-controller=1/2\n" +
+		"cattle-system/scaled-down=/0\n" +
+		"kube-system/coredns=0/2\n" // not a Rancher deployment
+	got := unreadyCattleDeployments(out)
+	want := []string{
+		"cattle-provisioning-capi-system/capi-controller-manager=/1", "cattle-fleet-system/fleet-controller=1/2",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("unreadyCattleDeployments = %q, want %q", got, want)
+	}
+}
+
+func TestTurtlesVersion(t *testing.T) {
+	for _, c := range []struct{ feature, setting, want string }{
+		{"/true", "/v0.26.0", "v0.26.0"},
+		{"true/false", "v0.27.0/v0.26.0", "v0.27.0"},
+		{"false/true", "/v0.26.0", ""},
+		{"", "", ""}, // older Rancher: no turtles feature
+	} {
+		if got := turtlesVersion(c.feature, c.setting); got != c.want {
+			t.Errorf("turtlesVersion(%q, %q) = %q, want %q", c.feature, c.setting, got, c.want)
+		}
+	}
+}
+
+func TestUnsettledApps(t *testing.T) {
+	apps := "cattle-system/rancher-webhook=deployed@108.0.0\n" +
+		"cattle-fleet-system/fleet=deployed@109.0.0\n"
+	for _, c := range []struct {
+		name, apps, want string
+		pending          []string
+	}{
+		{"all deployed, turtles off", apps, "", nil},
+		{"turtles missing", apps, "v0.26.0", []string{"cattle-turtles-system/rancher-turtles missing (want v0.26.0)"}},
+		{
+			"turtles pending after an interrupted install",
+			apps + "cattle-turtles-system/rancher-turtles=pending-install@v0.26.0\n", "v0.26.0",
+			[]string{"cattle-turtles-system/rancher-turtles=pending-install@v0.26.0"},
+		},
+		{
+			"turtles old version",
+			apps + "cattle-turtles-system/rancher-turtles=deployed@v0.25.0\n", "v0.26.0",
+			[]string{"cattle-turtles-system/rancher-turtles=deployed@v0.25.0 (want v0.26.0)"},
+		},
+		{"turtles ready", apps + "cattle-turtles-system/rancher-turtles=deployed@v0.26.0\n", "v0.26.0", nil},
+		{
+			"turtles present, no version expected",
+			apps + "cattle-turtles-system/rancher-turtles=deployed@111.0.0+up0.28.0\n", "", nil,
+		},
+		{
+			"other app failed", apps + "cattle-system/rancher-scc=failed@1.0.0\n", "",
+			[]string{"cattle-system/rancher-scc=failed@1.0.0"},
+		},
+	} {
+		if got := unsettledApps(c.apps, c.want); !reflect.DeepEqual(got, c.pending) {
+			t.Errorf("%s: unsettledApps = %q, want %q", c.name, got, c.pending)
+		}
+	}
+}
+
+func TestImagePullFailures(t *testing.T) {
+	pods := `{"items":[
+	 {"metadata":{"name":"apply-rke2-master-plan-on-n1"},"status":{
+	   "initContainerStatuses":[{"image":"rancher/kubectl:v1.37","state":{"terminated":{}}}],
+	   "containerStatuses":[{"image":"stgregistry.suse.com/rancher/rke2-upgrade:v1.37.3-rc2-rke2r1",
+	     "state":{"waiting":{"reason":"ImagePullBackOff","message":"Back-off pulling image"}}}]}},
+	 {"metadata":{"name":"apply-rke2-worker-plan-on-n2"},"status":{
+	   "initContainerStatuses":[{"image":"rancher/kubectl:v1.37","state":{"waiting":{"reason":"PodInitializing"}}}]}}]}`
+	got, err := imagePullFailures(pods)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"apply-rke2-master-plan-on-n1: stgregistry.suse.com/rancher/rke2-upgrade:v1.37.3-rc2-rke2r1: " +
+		"ImagePullBackOff: Back-off pulling image"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("imagePullFailures = %q, want %q", got, want)
+	}
+	if _, err = imagePullFailures("not json"); err == nil {
+		t.Error("invalid JSON accepted")
+	}
+}
+
+func TestCheckReleaseArtifacts(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "release_checks.sh")
+	// Stands in for release_checks.sh: fails like a missing upgrade image unless given the GA version.
+	body := `[ "$1" = -v ] || exit 9
+if [ -n "$RPM_TARGETS" ]; then echo "FAIL: $2: RPM repository or RPM verification failed for $RPM_TARGETS."; exit 1; fi
+if [ "$2" = v1.37.2+rke2r1 ]; then echo "PASS: rke2-upgrade"; exit 0; fi
+echo "FAIL: $2: Expected exactly one rke2-upgrade (in prime registry) tag but got 0."; exit 1
+`
+	if err := os.WriteFile(script, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := CheckReleaseArtifacts(script, "v1.37.3-rc2+rke2r1", "", time.Minute)
+	if err == nil || !strings.Contains(out, "FAIL: v1.37.3-rc2+rke2r1: Expected exactly one rke2-upgrade") {
+		t.Errorf("missing artifact not reported: out=%q err=%v", out, err)
+	}
+	out, err = CheckReleaseArtifacts(script, "v1.37.2+rke2r1", "", time.Minute)
+	if err != nil || !strings.Contains(out, "PASS") {
+		t.Errorf("published version failed: out=%q err=%v", out, err)
+	}
+	out, err = CheckReleaseArtifacts(script, "v1.37.2+rke2r1", "slemicro/x86_64", time.Minute)
+	if err == nil || !strings.Contains(out, "failed for slemicro/x86_64") {
+		t.Errorf("RPM targets not passed to the script: out=%q err=%v", out, err)
+	}
+}
+
+func TestRPMTargets(t *testing.T) {
+	for _, c := range []struct{ product, nodeOS, arch, method, want string }{
+		{"rke2", "sles16", "amd64", "", "slemicro/x86_64"}, // archive "137 keep reboot": rpm by default
+		{"rke2", "sles16", "arm64", "", "slemicro/aarch64"},
+		{"rke2", "sles15", "amd64", "", ""}, // install.sh uses the tarball on SLES 15 by default
+		{"rke2", "sles15", "amd64", "rpm", "slemicro/x86_64"},
+		{"rke2", "slemicro", "amd64", "rpm", "slemicro/x86_64"},
+		{"rke2", "rhel9", "amd64", "", "centos/9/x86_64"},
+		{"rke2", "rhel10", "amd64", "", "centos/10/x86_64"},
+		{"rke2", "rocky8", "arm64", "", "centos/8/aarch64"},
+		{"rke2", "amazon2023", "amd64", "", "centos/8/x86_64"},
+		{"rke2", "rhel9", "amd64", "tar", ""},
+		{"rke2", "ubuntu", "amd64", "", ""},
+		{"k3s", "sles16", "amd64", "", ""},
+	} {
+		if got := RPMTargets(c.product, c.nodeOS, c.arch, c.method); got != c.want {
+			t.Errorf("RPMTargets(%q, %q, %q, %q) = %q, want %q", c.product, c.nodeOS, c.arch, c.method, got, c.want)
+		}
+	}
+}
+
+func TestRunningHelmOperations(t *testing.T) {
+	pods := "helm-operation-a=Running=\nhelm-operation-b=Unknown=\nhelm-operation-c=Pending=\n" +
+		"helm-operation-d=Succeeded=Completed\nrancher-57b559bfb5-x=Running=\n" +
+		// archive 21: helm exited with an error but the sidecar keeps the pod Running ("1/2 Error").
+		"helm-operation-mhvf9=Running=Error\n"
+	got := runningHelmOperations(pods)
+	if want := []string{"helm-operation-a=Running", "helm-operation-c=Pending"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("runningHelmOperations = %q, want %q", got, want)
+	}
+}
+
+func TestStuckReleases(t *testing.T) {
+	unsettled := []string{
+		"cattle-fleet-system/fleet=pending-upgrade@111.0.1+up0.17.0",
+		"cattle-turtles-system/rancher-turtles missing (want v0.26.0)",
+		"cattle-system/rancher-scc=failed@1.0.0",
+	}
+	if got := stuckReleases(unsettled, []string{"helm-operation-a=Running"}); got != nil {
+		t.Errorf("a running helm-operation may still finish the release, got %q", got)
+	}
+	got := stuckReleases(unsettled, nil)
+	if want := unsettled[:1]; !reflect.DeepEqual(got, want) {
+		t.Errorf("stuckReleases = %q, want %q", got, want)
+	}
+}
+
+// The pre-reboot wait needs the charts idle for a whole period: a chart upgrade in between restarts the clock.
+func TestHeldFor(t *testing.T) {
+	var since time.Time
+	t0 := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
+	steps := []struct {
+		cond bool
+		at   time.Duration
+		want time.Duration
+	}{
+		{true, 0, 0},
+		{true, 2 * time.Minute, 2 * time.Minute},
+		{false, 3 * time.Minute, -1}, // e.g. rancher-charts synced and an upgrade started
+		{true, 4 * time.Minute, 0},
+		{true, 7 * time.Minute, 3 * time.Minute},
+	}
+	for i, s := range steps {
+		if got := heldFor(&since, s.cond, t0.Add(s.at)); got != s.want {
+			t.Errorf("step %d: heldFor = %s, want %s", i, got, s.want)
+		}
+	}
+}
