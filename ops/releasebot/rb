@@ -11,6 +11,8 @@ usage() {
 	cat >&2 <<'EOF'
 usage: rb plan <rc-tag>... [baler]                 the release plan (dry-run: triggers nothing)
        rb run <rc-tag>... [baler]                  run the release
+       rb commits <rc-tag>...                      every change since the previous GA has an issue in
+                                                   To Test or Done (Qase K3SRKE2-177); reads GitHub only
        rb resume                                   carry on a paused or stopped release run
        rb bumps-plan [k3s|rke2] [accept=<n,...>]   the bump plan (dry-run)
        rb bumps [k3s|rke2] [accept=<n,...>]        validate the bump issues (accept=: backports whose
@@ -114,6 +116,12 @@ plan | run)
 	fi
 	awake "$D/releasebot" -message "$*" -dry-run=false -matrix "$D/matrix.yaml" \
 		-triage-local -triage-manifest "$D/triage-skill.sha256"
+	;;
+commits)
+	if [ $# -eq 0 ]; then
+		usage
+	fi
+	with_credentials "$D/releasebot" -commit-issues -message "$*"
 	;;
 resume)
 	warn_dtf_ref

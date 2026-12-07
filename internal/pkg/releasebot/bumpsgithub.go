@@ -481,20 +481,15 @@ type commitFile struct {
 
 // mergedPullOf is the merged pull request that holds commit, or the commit when none does.
 func (g *gitHub) mergedPullOf(ctx context.Context, repo, commit string) (string, error) {
-	var pulls []struct {
-		Number   int     `json:"number"`
-		MergedAt *string `json:"merged_at"`
+	pr, pullErr := g.mergedPull(ctx, repo, commit)
+	if pullErr != nil {
+		return "", pullErr
 	}
-	if _, getErr := g.getJSON(ctx, "/repos/"+repo+"/commits/"+commit+"/pulls", &pulls); getErr != nil {
-		return "", getErr
-	}
-	for _, p := range pulls {
-		if p.MergedAt != nil {
-			return fmt.Sprintf("%s#%d", repo, p.Number), nil
-		}
+	if pr == 0 {
+		return repo + "@" + commit[:min(12, len(commit))], nil
 	}
 
-	return repo + "@" + commit[:min(12, len(commit))], nil
+	return fmt.Sprintf("%s#%d", repo, pr), nil
 }
 
 // getJSON decodes a GET; paged reports a next page (the caller decides whether that is an error).

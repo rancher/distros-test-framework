@@ -25,6 +25,8 @@ func main() {
 		runFn = runListen
 	case o.bumps || o.bumpsPost != "":
 		runFn = runBumps
+	case o.commitIssues:
+		runFn = runCommitIssues
 	}
 	if err := runFn(o); err != nil {
 		if errors.Is(err, releasebot.ErrInterrupted) {

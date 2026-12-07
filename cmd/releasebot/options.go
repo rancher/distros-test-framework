@@ -29,6 +29,7 @@ type options struct {
 	month         string
 	stateFile     string
 	validate      bool
+	commitIssues  bool
 
 	// Triage broker: the spool shared with the bot, and how the broker runs the skill.
 	triageBroker       bool
@@ -78,6 +79,8 @@ func parseFlags() *options {
 	flag.StringVar(&o.stateFile, "state-file", defaultStateFile(),
 		"where runs in progress survive restarts (the CLI keeps its run in cli-run.json next to it)")
 	flag.BoolVar(&o.validate, "validate", false, "load and check the -matrix file, then exit (used before deploying)")
+	flag.BoolVar(&o.commitIssues, "commit-issues", false,
+		"check every change since the previous GA of each RC of -message for an issue in To Test or Done (Qase K3SRKE2-177)")
 	triageFlags(&o)
 	flag.Parse()
 

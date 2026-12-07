@@ -36,6 +36,7 @@ writes their results MDs (see "Bump issues").
 | CLI with dry-run (`cmd/releasebot`) | Done |
 | CLI execution from a laptop (v1): terminal commands, saved run and `-resume`, `-triage-local` | Done (`terminal.go`); first real run 2026-11-25 (2 K3s jobs on Mower, no workflows or Qase), interrupted and resumed without a second trigger |
 | Bump mode (`-bumps`): board issues, bump-only check, one job per branch, MDs, `-bumps-post` | Done (`bumps*.go`); dry-run checked against both boards, not yet run with `-dry-run=false` |
+| Commit check (`-commit-issues`, `rb commits`): every change since the previous GA has an issue in To Test or Done (Qase K3SRKE2-177), plus the release cycle's open issues | Done (`commitissues*.go`); checked against the 2026-11 RCs of both products |
 | Run without Slack over SSH (`releasebot-run`, dry-run by default) | Done (`ops/releasebot/releasebot-run`, `releasebot-run@.service`); not yet run on the host |
 | Mower default, `baler` split for airgap + conformance | Done (`matrix.yaml`); **temporary** Mower default, see "Jenkins matrix" |
 | Unit tests | Done (`releasebot_test.go`: parsing, plan/order/prefix, Qase RC dedupe, Qase title/request-id matching/timeout, scheduler limits, transient and persistent query errors, lost trigger responses, canceled queue items, `dependsOn` release/block/validation, Jenkins trigger error classification over HTTP) |
@@ -75,6 +76,8 @@ The application lives in `internal/pkg/releasebot`, split by responsibility with
 - `terminal.go`: a CLI run driven from the terminal (commands, saved run, resume) and in-process triage.
 - `bumps.go`, `bumpsgithub.go`, `bumpsplan.go`, `bumpsrun.go`, `bumpsreport.go`, `bumpspost.go`: the bump
   mode (rules, board reads, plan, run, MD and posting).
+- `commitissues.go`, `commitissuesgithub.go`, `commitissuesreport.go`: the commit check (Qase K3SRKE2-177):
+  changes since the previous GA, their issues and board status, and the MD.
 
 File names use lowercase joined words; test files retain Go's `_test.go` suffix.
 An additional directory would be a separate package, not just a visual grouping. Keep these
@@ -822,6 +825,30 @@ $ ( set -a; . ~/.config/releasebot/releasebot.env; set +a
   one whose reply was lost, and a lock keeps two posts of one file apart, so nothing posts twice; a
   section whose results changed (a later run of the month) is a new comment, and new backports
   link to it.
+
+### Commit check (`-commit-issues`)
+
+Qase case K3SRKE2-177 asks that every change in an RC has an issue that is validated or in To Test.
+`releasebot -commit-issues -message '<RC tags>'` (`rb commits <RC tags>`) checks it; it only reads
+GitHub, with the captain's `GITHUB_TOKEN`, which needs `read:project` for the board status (the same
+token the bump mode uses).
+
+- For each RC, the range is the newest published GA of its minor before it (`LatestGA`) up to the RC.
+  Each commit maps to its merged pull request; commits of one PR count once, and a commit no merged PR
+  holds is listed as "no pull request".
+- A PR's issues are the ones it closes plus the issue and PR links of its body (backport PRs write
+  `Issue: <url>`). A PR that links only other PRs, such as the monthly "[release-1.3x] Backports for
+  YYYY-MM" bundles, gets the issues those PRs link; a PR with its own issue does not follow the PRs it
+  mentions (its main PR).
+- A change passes when every issue it links is closed, in To Test or in Done. A PR whose files are all
+  CI, tests or docs (`.github/`, `tests/`, `docs/`, `updatecli/`, `*_test.go`, `*.md`) needs no issue.
+- The release cycle is the "YYYY-MM Release Cycle" milestone of the month the RC's own milestone
+  (`v1.37.3+k3s1`) is due; its open issues not in To Test are listed too.
+
+It prints one line per RC and writes the MD to `~/releasebot/commit-issues/<UTC time>.md`: per RC the
+changes that need attention with links, the release cycle's open issues, then the rest folded. A bundle
+lists what its description names: a fix the description lists but the diff left out (k3s#14904 in the
+2026-11 bundles) still shows as carried, so the check does not replace reading the bundle.
 
 ### Running without Slack
 

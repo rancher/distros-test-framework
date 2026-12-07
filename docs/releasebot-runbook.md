@@ -110,6 +110,13 @@ commit").
   The tokens load in `rb`'s own process, so your terminal never holds them. A warning "not
   checked on jenkins ... is not set" means a missing `JENKINS_<CONTROLLER>_AUTH`.
 
+- Commit check (Qase K3SRKE2-177), once the RC tags exist: every change since the previous GA must have
+  an issue in To Test or Done. It reads GitHub only and writes its report under
+  `~/releasebot/commit-issues/`:
+  ```
+  rb commits v1.37.2-rc2+k3s1 v1.37.2-rc2+rke2r1
+  ```
+
 ## 4. Release day
 
 ### A. In your terminal
