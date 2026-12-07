@@ -20,8 +20,8 @@ func RenderCommitReports(reports []CommitReport) string {
 // gapIndent lines a gap up under its change's title in the terminal.
 const gapIndent = "             "
 
-// CommitSummary is one RC for the terminal: the counts, each change without an issue in To Test or Done
-// with one gap per line, then the release cycle's open issues not in To Test.
+// CommitSummary is one RC for the terminal: the release cycle's open issues not in To Test, the counts,
+// then each change without an issue in To Test or Done with one gap per line.
 func CommitSummary(r *CommitReport) string {
 	if r.Err != "" {
 		return fmt.Sprintf("%s: the check failed: %s", r.RC, r.Err)
@@ -31,19 +31,17 @@ func CommitSummary(r *CommitReport) string {
 	gaps, ok, ci := splitChanges(r.Changes)
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s (since %s)\n  %d changes: %d need an issue in To Test or Done, %d validated, %d CI/test only\n",
-		r.RC, r.GA, len(r.Changes), len(gaps), len(ok), len(ci))
-	if len(gaps) > 0 {
-		b.WriteString("\n  Need an issue in To Test or Done:\n")
-	}
+	fmt.Fprintf(&b, "%s (since %s)\n", r.RC, r.GA)
+	writeOpenSummary(&b, repo, r)
+
+	fmt.Fprintf(&b, "\n  %d changes: %d need an issue in To Test or Done, %d validated, %d CI/test only\n",
+		len(r.Changes), len(gaps), len(ok), len(ci))
 	for _, c := range gaps {
 		fmt.Fprintf(&b, "    %-8s %s\n", changeName(&c), c.Title)
 		for _, g := range gapList(&c, func(i IssueState) string { return issueName(repo, i) }, pullName) {
 			b.WriteString(gapIndent + g + "\n")
 		}
 	}
-
-	writeOpenSummary(&b, repo, r)
 
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -88,8 +86,10 @@ func writeCommitReport(b *strings.Builder, r *CommitReport) {
 	gaps, ok, ci := splitChanges(r.Changes)
 
 	fmt.Fprintf(b, "## %s (since %s)\n\n", r.RC, r.GA)
-	fmt.Fprintf(b, "[%d changes](%s): %d need attention, %d with validated issues, %d CI/test only.\n\n",
-		len(r.Changes), compareURL(repo, r.GA, r.RC), len(gaps), len(ok), len(ci))
+	writeOpenIssues(b, repo, r)
+
+	fmt.Fprintf(b, "[%d changes](%s): %d need an issue in To Test or Done, %d with validated issues, "+
+		"%d CI/test only.\n\n", len(r.Changes), compareURL(repo, r.GA, r.RC), len(gaps), len(ok), len(ci))
 	if len(gaps) > 0 {
 		b.WriteString("**Need an issue in To Test or Done**\n\n")
 		for _, c := range gaps {
@@ -98,7 +98,6 @@ func writeCommitReport(b *strings.Builder, r *CommitReport) {
 		b.WriteString("\n")
 	}
 
-	writeOpenIssues(b, repo, r)
 	writeFolded(b, "With validated issues", repo, ok)
 	writeFolded(b, "CI/test only", repo, ci)
 }

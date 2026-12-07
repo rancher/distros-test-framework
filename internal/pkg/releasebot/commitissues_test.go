@@ -149,19 +149,7 @@ func TestCommitReport(t *testing.T) {
 	if !reflect.DeepEqual(gaps, want) {
 		t.Fatalf("gaps %v", gaps)
 	}
-	summary := CommitSummary(&r)
-	for _, want := range []string{
-		"v1.37.3-rc1+k3s1 (since v1.37.2+k3s1)\n" +
-			"  13 changes: 7 need an issue in To Test or Done, 5 validated, 1 CI/test only\n",
-		"    #102     [release-1.37] Backports for 2026-11\n" +
-			gapIndent + "#402 Working\n" + gapIndent + "#303 has no issue\n",
-		gapIndent + "other/repo#42 Working\n",
-		"\n  2026-11 Release Cycle, open issues not in To Test: 1\n    #2       Working    Leak",
-	} {
-		if !strings.Contains(summary, want) {
-			t.Fatalf("summary lacks %q:\n%s", want, summary)
-		}
-	}
+	checkCommitSummary(t, &r)
 
 	md := RenderCommitReports([]CommitReport{r})
 	for _, want := range []string{
@@ -174,8 +162,28 @@ func TestCommitReport(t *testing.T) {
 			t.Fatalf("md lacks %q:\n%s", want, md)
 		}
 	}
-	if strings.Contains(md, "issues/1)") || strings.Contains(md, "998") {
+	if strings.Contains(md, "issues/1)") || strings.Contains(md, "998") ||
+		strings.Index(md, "**2026-11 Release Cycle") > strings.Index(md, "**Need an issue") {
 		t.Fatalf("md:\n%s", md)
+	}
+}
+
+// checkCommitSummary: the terminal shows the release cycle first, then each gap on a line of its own.
+func checkCommitSummary(t *testing.T, r *CommitReport) {
+	t.Helper()
+
+	summary := CommitSummary(r)
+	for _, want := range []string{
+		"v1.37.3-rc1+k3s1 (since v1.37.2+k3s1)\n\n  2026-11 Release Cycle, open issues not in To Test: 1\n" +
+			"    #2       Working    Leak\n\n" +
+			"  13 changes: 7 need an issue in To Test or Done, 5 validated, 1 CI/test only\n",
+		"    #102     [release-1.37] Backports for 2026-11\n" +
+			gapIndent + "#402 Working\n" + gapIndent + "#303 has no issue\n",
+		gapIndent + "other/repo#42 Working\n",
+	} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("summary lacks %q:\n%s", want, summary)
+		}
 	}
 }
 
