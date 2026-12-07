@@ -2,6 +2,7 @@ package releasebot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -55,11 +56,12 @@ func (g *gitHub) mergedPull(ctx context.Context, repo, commit string) (int, erro
 }
 
 const prLinksQuery = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
-  pullRequest(number: $number) { title body closingIssuesReferences(first: 20) { nodes { number } } } } }`
+  pullRequest(number: $number) { title body
+    closingIssuesReferences(first: 20) { nodes { number repository { nameWithOwner } } } } } }`
 
-// prLinks returns a pull request's title and the numbers it links: the issues it closes, then the #N and
-// issue or pull URLs of its body.
-func (g *gitHub) prLinks(ctx context.Context, repo string, pr int) (title string, refs []int, err error) {
+// prLinks returns a pull request's title and what it links: the issues it closes, in any repository,
+// then the #N and issue or pull URLs of its body in its own.
+func (g *gitHub) prLinks(ctx context.Context, repo string, pr int) (title string, refs []issueRef, err error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var out struct {
 		Repository struct {
@@ -68,7 +70,10 @@ func (g *gitHub) prLinks(ctx context.Context, repo string, pr int) (title string
 				Body                    string `json:"body"`
 				ClosingIssuesReferences struct {
 					Nodes []struct {
-						Number int `json:"number"`
+						Number     int `json:"number"`
+						Repository struct {
+							NameWithOwner string `json:"nameWithOwner"`
+						} `json:"repository"`
 					} `json:"nodes"`
 				} `json:"closingIssuesReferences"`
 			} `json:"pullRequest"`
@@ -84,23 +89,46 @@ func (g *gitHub) prLinks(ctx context.Context, repo string, pr int) (title string
 		return "", nil, nil
 	}
 	for _, n := range p.ClosingIssuesReferences.Nodes {
-		refs = append(refs, n.Number)
+		refs = append(refs, issueRef{Repo: n.Repository.NameWithOwner, Number: n.Number})
+	}
+	for _, n := range bodyRefs(repo, p.Body) {
+		refs = append(refs, issueRef{Repo: repo, Number: n})
 	}
 
-	return p.Title, append(refs, bodyRefs(repo, p.Body)...), nil
+	return p.Title, refs, nil
 }
+
+// qaBoards are the QA projects per repository, as the bump mode reads them (bumpProjects).
+var qaBoards = map[string]struct {
+	org    string
+	number int
+}{"k3s-io/k3s": {"k3s-io", 6}, "rancher/rke2": {"rancher", 31}}
 
 type boardItems struct {
 	Nodes []struct {
+		Project struct {
+			Number int `json:"number"`
+			Owner  struct {
+				Login string `json:"login"`
+			} `json:"owner"`
+		} `json:"project"`
 		Status *struct {
 			Name string `json:"name"`
 		} `json:"fieldValueByName"`
 	} `json:"nodes"`
 }
 
-// status is the first board status of the issue's project items, "-" when it is on no board.
-func (b boardItems) status() string {
+// status is the issue's status on its repository's QA board, "-" when it is not there or the repository
+// has no QA board: another project's Done never validates an open issue.
+func (b boardItems) status(repo string) string {
+	board, known := qaBoards[repo]
+	if !known {
+		return "-"
+	}
 	for _, n := range b.Nodes {
+		if n.Project.Number != board.number || n.Project.Owner.Login != board.org {
+			continue
+		}
 		if n.Status != nil && n.Status.Name != "" {
 			return n.Status.Name
 		}
@@ -109,15 +137,16 @@ func (b boardItems) status() string {
 	return "-"
 }
 
-const boardStatus = `projectItems(first: 5) { nodes { fieldValueByName(name: "Status") {
-  ... on ProjectV2ItemFieldSingleSelectValue { name } } } }`
+const boardStatus = `projectItems(first: 10) { nodes { project { number owner { ... on Organization { login } } }
+  fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } }`
 
 const itemQuery = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   issueOrPullRequest(number: $number) { __typename ... on Issue { number title state ` + boardStatus + ` } } } }`
 
-// item resolves a number of repo: an issue with its board status, or pull for a pull request.
-func (g *gitHub) item(ctx context.Context, repo string, n int) (issue IssueState, pull, found bool, err error) {
-	owner, name, _ := strings.Cut(repo, "/")
+// item resolves a reference: an issue with its QA board status, or pull for a pull request. A number
+// GitHub does not have is an issue in status "not found", so it shows as a gap instead of failing.
+func (g *gitHub) item(ctx context.Context, ref issueRef) (issue IssueState, pull bool, err error) {
+	owner, name, _ := strings.Cut(ref.Repo, "/")
 	var out struct {
 		Repository struct {
 			Item *struct {
@@ -129,21 +158,24 @@ func (g *gitHub) item(ctx context.Context, repo string, n int) (issue IssueState
 			} `json:"issueOrPullRequest"`
 		} `json:"repository"`
 	}
-	vars := map[string]any{"owner": owner, "name": name, "number": n}
-	if queryErr := g.graphql(ctx, itemQuery, vars, &out); queryErr != nil {
-		return IssueState{}, false, false, queryErr
+	vars := map[string]any{"owner": owner, "name": name, "number": ref.Number}
+	queryErr := g.graphql(ctx, itemQuery, vars, &out)
+	if errors.Is(queryErr, errGraphQLNotFound) || (queryErr == nil && out.Repository.Item == nil) {
+		return IssueState{Repo: ref.Repo, Number: ref.Number, Status: "not found", Missing: true}, false, nil
+	}
+	if queryErr != nil {
+		return IssueState{}, false, queryErr
 	}
 
 	it := out.Repository.Item
-	switch {
-	case it == nil:
-		return IssueState{}, false, false, nil
-	case it.Type == "PullRequest":
-		return IssueState{}, true, true, nil
+	if it.Type == "PullRequest" {
+		return IssueState{}, true, nil
 	}
 
-	return IssueState{Number: it.Number, Title: it.Title, Closed: it.State == "CLOSED", Status: it.Board.status()},
-		false, true, nil
+	return IssueState{
+		Repo: ref.Repo, Number: it.Number, Title: it.Title, Closed: it.State == "CLOSED",
+		Status: it.Board.status(ref.Repo),
+	}, false, nil
 }
 
 // prFileNames lists a pull request's changed files; more reports a second page (over 100 files).
@@ -163,24 +195,21 @@ func (g *gitHub) prFileNames(ctx context.Context, repo string, pr int) (names []
 }
 
 const milestonesQuery = `query($owner: String!, $name: String!, $q: String!) { repository(owner: $owner, name: $name) {
-  milestones(first: 20, query: $q, states: [OPEN, CLOSED]) { nodes { title dueOn
-    issues(first: 100, states: OPEN) { nodes { number title state ` + boardStatus + ` } } } } } }`
+  milestones(first: 20, query: $q, states: [OPEN, CLOSED]) { nodes { number title dueOn } } } }`
+
+const milestoneIssuesQuery = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) { milestone(number: $number) {
+    issues(first: 100, after: $after, states: OPEN) { pageInfo { hasNextPage endCursor }
+      nodes { number title ` + boardStatus + ` } } } } }`
 
 type milestoneNode struct {
+	Number int        `json:"number"`
 	Title  string     `json:"title"`
 	DueOn  *time.Time `json:"dueOn"`
-	Issues struct {
-		Nodes []struct {
-			Number int        `json:"number"`
-			Title  string     `json:"title"`
-			State  string     `json:"state"`
-			Board  boardItems `json:"projectItems"`
-		} `json:"nodes"`
-	} `json:"issues"`
 }
 
 // releaseCycle finds the "YYYY-MM Release Cycle" milestone of the month version's own milestone is due,
-// with its open issues; "" when version has no milestone with a due date.
+// with all its open issues; "" when version has no milestone with a due date.
 func (g *gitHub) releaseCycle(ctx context.Context, repo, version string) (milestone string, open []IssueState, err error) {
 	own, ownErr := g.milestone(ctx, repo, version)
 	if ownErr != nil || own == nil || own.DueOn == nil {
@@ -193,8 +222,9 @@ func (g *gitHub) releaseCycle(ctx context.Context, repo, version string) (milest
 		return "", nil, cycleErr
 	}
 
-	for _, i := range cycle.Issues.Nodes {
-		open = append(open, IssueState{Number: i.Number, Title: i.Title, Status: i.Board.status()})
+	open, issuesErr := g.milestoneIssues(ctx, repo, cycle.Number)
+	if issuesErr != nil {
+		return "", nil, fmt.Errorf("issues of %q: %w", cycleTitle, issuesErr)
 	}
 
 	return cycleTitle, open, nil
@@ -222,4 +252,41 @@ func (g *gitHub) milestone(ctx context.Context, repo, title string) (*milestoneN
 	}
 
 	return nil, nil
+}
+
+// milestoneIssues pages through every open issue of a milestone.
+func (g *gitHub) milestoneIssues(ctx context.Context, repo string, number int) ([]IssueState, error) {
+	owner, name, _ := strings.Cut(repo, "/")
+
+	var open []IssueState
+	after := ""
+	for {
+		var out struct {
+			Repository struct {
+				Milestone struct {
+					Issues struct {
+						PageInfo pageInfo `json:"pageInfo"`
+						Nodes    []struct {
+							Number int        `json:"number"`
+							Title  string     `json:"title"`
+							Board  boardItems `json:"projectItems"`
+						} `json:"nodes"`
+					} `json:"issues"`
+				} `json:"milestone"`
+			} `json:"repository"`
+		}
+		vars := map[string]any{"owner": owner, "name": name, "number": number, "after": nullable(after)}
+		if queryErr := g.graphql(ctx, milestoneIssuesQuery, vars, &out); queryErr != nil {
+			return nil, queryErr
+		}
+
+		issues := out.Repository.Milestone.Issues
+		for _, i := range issues.Nodes {
+			open = append(open, IssueState{Repo: repo, Number: i.Number, Title: i.Title, Status: i.Board.status(repo)})
+		}
+		if !issues.PageInfo.HasNextPage {
+			return open, nil
+		}
+		after = issues.PageInfo.EndCursor
+	}
 }

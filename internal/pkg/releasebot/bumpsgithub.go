@@ -151,8 +151,10 @@ func (g *gitHub) BackportIssues(ctx context.Context, repo string, issue int) ([]
 				seen {
 				continue
 			}
-			backports = append(backports, projectIssue{Repo: repo, Number: s.Number, Title: s.Title, URL: s.URL,
-				Body: s.Body, State: s.State})
+			backports = append(backports, projectIssue{
+				Repo: repo, Number: s.Number, Title: s.Title, URL: s.URL,
+				Body: s.Body, State: s.State,
+			})
 		}
 	}
 
@@ -511,6 +513,9 @@ func (g *gitHub) getJSON(ctx context.Context, path string, out any) (paged bool,
 	return strings.Contains(resp.Header.Get("Link"), `rel="next"`), nil
 }
 
+// errGraphQLNotFound: the query names an object GitHub does not have (a wrong number, for example).
+var errGraphQLNotFound = errors.New("github graphql: not found")
+
 func (g *gitHub) graphql(ctx context.Context, query string, vars map[string]any, out any) error {
 	body, marshalErr := json.Marshal(map[string]any{"query": query, "variables": vars})
 	if marshalErr != nil {
@@ -531,6 +536,7 @@ func (g *gitHub) graphql(ctx context.Context, query string, vars map[string]any,
 	var envelope struct {
 		Data   json.RawMessage `json:"data"`
 		Errors []struct {
+			Type    string `json:"type"`
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
@@ -538,6 +544,10 @@ func (g *gitHub) graphql(ctx context.Context, query string, vars map[string]any,
 		return fmt.Errorf("github graphql: %w", decodeErr)
 	}
 	if len(envelope.Errors) > 0 {
+		if envelope.Errors[0].Type == "NOT_FOUND" {
+			return fmt.Errorf("%w: %s", errGraphQLNotFound, envelope.Errors[0].Message)
+		}
+
 		return errors.New("github graphql: " + envelope.Errors[0].Message)
 	}
 

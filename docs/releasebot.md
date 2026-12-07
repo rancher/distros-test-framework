@@ -836,14 +836,22 @@ token the bump mode uses).
 - For each RC, the range is the newest published GA of its minor before it (`LatestGA`) up to the RC.
   Each commit maps to its merged pull request; commits of one PR count once, and a commit no merged PR
   holds is listed as "no pull request".
-- A PR's issues are the ones it closes plus the issue and PR links of its body (backport PRs write
-  `Issue: <url>`). A PR that links only other PRs, such as the monthly "[release-1.3x] Backports for
-  YYYY-MM" bundles, gets the issues those PRs link; a PR with its own issue does not follow the PRs it
-  mentions (its main PR).
-- A change passes when every issue it links is closed, in To Test or in Done. A PR whose files are all
-  CI, tests or docs (`.github/`, `tests/`, `docs/`, `updatecli/`, `*_test.go`, `*.md`) needs no issue.
+- A PR's issues are the ones it closes, in any repository, plus the issue and PR links of its body in
+  its own (backport PRs write `Issue: <url>`). A PR that links only other PRs, such as the monthly
+  "[release-1.3x] Backports for YYYY-MM" bundles, gets the issues of those that ship product code and
+  names each of them that links none; a CI, test or docs PR in the bundle adds no gap, an issue several
+  of them share covers each one, each PR counts once however it is cited, and a wrong number in the
+  bundle's body does not stop the walk. A PR with its own issue does not follow
+  the PRs it mentions (its main PR).
+- A change passes when every issue it links is closed, in To Test or in Done, and every PR it carries
+  links one. The status is the one on the issue's QA board (K3s Development, RKE2 Development); an
+  issue only on other boards, or in a repository with no QA board, counts as off the board, so it
+  passes only once closed. A number GitHub does not have shows as "not found". A PR whose files are all CI, tests or docs (`.github/`, `tests/`, `docs/`, `updatecli/`,
+  `*_test.go`, `*.md`) needs no issue.
 - The release cycle is the "YYYY-MM Release Cycle" milestone of the month the RC's own milestone
-  (`v1.37.3+k3s1`) is due; its open issues not in To Test are listed too.
+  (`v1.37.3+k3s1`) is due; all its open issues not in To Test are listed too.
+- An RC whose check fails (GitHub unreachable, say) shows its error in the report; the other RCs are
+  still checked, the report is written and printed, and the command then exits with an error.
 
 It prints one line per RC and writes the MD to `~/releasebot/commit-issues/<UTC time>.md`: per RC the
 changes that need attention with links, the release cycle's open issues, then the rest folded. A bundle

@@ -33,13 +33,23 @@ func runCommitIssues(o *options) error {
 	defer stop()
 
 	reports, checkErr := newApp(o).CheckCommits(ctx, req)
-	if checkErr != nil {
+	if len(reports) == 0 {
 		return checkErr
 	}
 
-	path, writeErr := writeCommitMD(releasebot.RenderCommitReports(reports))
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil {
+		return errors.Join(checkErr, homeErr)
+	}
+
+	return reportCommits(reports, checkErr, filepath.Join(home, "releasebot", "commit-issues"))
+}
+
+// reportCommits writes the MD and prints one line per RC, also when some RCs failed; their error comes last.
+func reportCommits(reports []releasebot.CommitReport, checkErr error, dir string) error {
+	path, writeErr := writeCommitMD(dir, releasebot.RenderCommitReports(reports))
 	if writeErr != nil {
-		return writeErr
+		return errors.Join(checkErr, writeErr)
 	}
 
 	for i := range reports {
@@ -47,16 +57,10 @@ func runCommitIssues(o *options) error {
 	}
 	fmt.Println("report:", path)
 
-	return nil
+	return checkErr
 }
 
-func writeCommitMD(md string) (string, error) {
-	home, homeErr := os.UserHomeDir()
-	if homeErr != nil {
-		return "", homeErr
-	}
-
-	dir := filepath.Join(home, "releasebot", "commit-issues")
+func writeCommitMD(dir, md string) (string, error) {
 	if mkdirErr := os.MkdirAll(dir, 0o755); mkdirErr != nil {
 		return "", fmt.Errorf("create %s: %w", dir, mkdirErr)
 	}

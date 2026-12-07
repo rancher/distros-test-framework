@@ -19,6 +19,10 @@ func RenderCommitReports(reports []CommitReport) string {
 
 // CommitSummary is one line per RC for the terminal.
 func CommitSummary(r *CommitReport) string {
+	if r.Err != "" {
+		return fmt.Sprintf("%s: the check failed: %s", r.RC, r.Err)
+	}
+
 	gaps, ok, ci := splitChanges(r.Changes)
 	pending := 0
 	for _, i := range r.OpenIssues {
@@ -47,6 +51,11 @@ func splitChanges(changes []Change) (gaps, ok, ci []Change) {
 }
 
 func writeCommitReport(b *strings.Builder, r *CommitReport) {
+	if r.Err != "" {
+		fmt.Fprintf(b, "## %s\n\nThe check failed: %s\n\n", r.RC, r.Err)
+		return
+	}
+
 	repo := productRepo[r.Product]
 	gaps, ok, ci := splitChanges(r.Changes)
 
@@ -56,7 +65,7 @@ func writeCommitReport(b *strings.Builder, r *CommitReport) {
 	if len(gaps) > 0 {
 		b.WriteString("**Need an issue in To Test or Done**\n\n")
 		for _, c := range gaps {
-			fmt.Fprintf(b, "- %s %s: %s\n", changeLink(repo, c), c.Title, gapLinks(repo, c))
+			fmt.Fprintf(b, "- %s %s: %s\n", changeLink(repo, &c), c.Title, gapLinks(repo, &c))
 		}
 		b.WriteString("\n")
 	}
@@ -78,7 +87,7 @@ func writeOpenIssues(b *strings.Builder, repo string, r *CommitReport) {
 		if i.Status == "To Test" {
 			continue
 		}
-		fmt.Fprintf(b, "- %s %s: %s\n", issueLink(repo, i.Number), i.Title, i.Status)
+		fmt.Fprintf(b, "- %s %s: %s\n", issueLink(repo, i), i.Title, i.Status)
 		listed++
 	}
 	if listed == 0 {
@@ -96,30 +105,34 @@ func writeFolded(b *strings.Builder, summary, repo string, changes []Change) {
 	for _, c := range changes {
 		var issues []string
 		for _, i := range c.Issues {
-			issues = append(issues, fmt.Sprintf("%s %s", issueLink(repo, i.Number), i.Status))
+			issues = append(issues, fmt.Sprintf("%s %s", issueLink(repo, i), i.Status))
 		}
-		fmt.Fprintf(b, "- %s %s %s\n", changeLink(repo, c), c.Title, strings.Join(issues, ", "))
+		fmt.Fprintf(b, "- %s %s %s\n", changeLink(repo, &c), c.Title, strings.Join(issues, ", "))
 	}
 	b.WriteString("\n</details>\n\n")
 }
 
-// gapLinks names what is missing: no PR, no issue, or each linked issue not yet validated.
-func gapLinks(repo string, c Change) string {
-	if c.Number == 0 || len(c.Issues) == 0 {
+// gapLinks names what is missing: no PR, no issue, each linked issue not yet validated, and each PR a
+// bundle carries that links no issue.
+func gapLinks(repo string, c *Change) string {
+	if c.Number == 0 || (len(c.Issues) == 0 && len(c.Uncovered) == 0) {
 		return strings.Join(c.Gaps(), ", ")
 	}
 
 	var gaps []string
 	for _, i := range c.Issues {
 		if !i.Validated() {
-			gaps = append(gaps, fmt.Sprintf("%s %s", issueLink(repo, i.Number), i.Status))
+			gaps = append(gaps, fmt.Sprintf("%s %s", issueLink(repo, i), i.Status))
 		}
+	}
+	for _, pr := range c.Uncovered {
+		gaps = append(gaps, fmt.Sprintf("[#%d](https://github.com/%s/pull/%d) has no issue", pr, repo, pr))
 	}
 
 	return strings.Join(gaps, ", ")
 }
 
-func changeLink(repo string, c Change) string {
+func changeLink(repo string, c *Change) string {
 	if c.Number == 0 {
 		return fmt.Sprintf("[%s](https://github.com/%s/commit/%s)", c.Commit, repo, c.Commit)
 	}
@@ -127,8 +140,13 @@ func changeLink(repo string, c Change) string {
 	return fmt.Sprintf("[#%d](https://github.com/%s/pull/%d)", c.Number, repo, c.Number)
 }
 
-func issueLink(repo string, n int) string {
-	return fmt.Sprintf("[#%d](https://github.com/%s/issues/%d)", n, repo, n)
+// issueLink names an issue of another repository with its repository.
+func issueLink(repo string, i IssueState) string {
+	if i.Repo == "" || i.Repo == repo {
+		return fmt.Sprintf("[#%d](https://github.com/%s/issues/%d)", i.Number, repo, i.Number)
+	}
+
+	return fmt.Sprintf("[%s#%d](https://github.com/%s/issues/%d)", i.Repo, i.Number, i.Repo, i.Number)
 }
 
 func orNone(s string) string {
