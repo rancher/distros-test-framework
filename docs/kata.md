@@ -190,8 +190,13 @@ go test -timeout=180m -v -count=1 ./entrypoint/kata/... -destroy true --ginkgo.t
 The existing runner accepts `TEST_DIR=kata`; Jenkins selects
 `TEST_DIRECTORY=kata`. Mower's JJB definition is `rke2_kata_qainfra`.
 Keep it disabled until the suite and Jenkinsfile are published at both its SCM
-and runtime checkout refs. Use a timeout of at least 180 minutes. Qase uses
-assigned case/run IDs, not invented IDs for KATA labels.
+and runtime checkout refs. Use a timeout of at least 180 minutes.
+
+The suite reports to Qase case `K3SRKE2-380` ("Kata Containers", suite RKE2 >
+Kata), which is in the RKE2 patch-validation plan (14), so every RKE2 patch
+validation run includes it. Run the job with `REPORT_TO_QASE=true`,
+`QASE_RUN_ID` of that run and `QASE_TEST_CASE_ID=380`. The KATA labels are
+steps of that case, not Qase IDs; one result covers the whole suite.
 
 The Jenkinsfile does not forward Kata-specific arguments or configure a
 persistent evidence directory.
