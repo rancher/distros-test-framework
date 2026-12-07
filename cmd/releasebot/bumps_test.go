@@ -82,39 +82,65 @@ func bumpReportFixture(
 		t.Fatal(err)
 	}
 	t.Setenv("JENKINS_MOWER_AUTH", "u:t")
-	o = &options{matrixPath: matrix, stateFile: filepath.Join(dir, "state.json"), bumpsDir: filepath.Join(dir, "md"),
-		skipWorkflows: true}
+	o = &options{
+		matrixPath: matrix, stateFile: filepath.Join(dir, "state.json"), bumpsDir: filepath.Join(dir, "md"),
+		skipWorkflows: true,
+	}
 	cfg = &releasebot.BumpConfig{Controller: "mower", PrefixBase: "fmor", Jobs: map[string]string{"rke2": "r/v"}}
 
-	target := &releasebot.BumpTarget{Product: "rke2", Branch: "release-1.37", Version: "v1.37.2-rc1+rke2r1",
-		Checks: []releasebot.BumpCheck{{What: "rke2-x chart 1.0", Cmd: "sudo grep -h chart-url /x.yaml",
-			Expected: "rke2-x-1.0.tgz", Issue: 2}}}
-	canal := &releasebot.BumpTarget{Product: "rke2", Branch: "release-1.37", Version: "v1.37.2-rc1+rke2r1",
-		JobPath: "r/c", JobName: "canal", Checks: []releasebot.BumpCheck{{What: "rke2-canal chart 2.0",
-			Cmd: "sudo grep -h chart-url /c.yaml", Expected: "rke2-canal-2.0.tgz", Issue: 4}}}
-	backport := &releasebot.BumpIssue{Product: "rke2", Repo: "rancher/rke2", Number: 2, Branch: "release-1.37"}
-	canalBackport := &releasebot.BumpIssue{Product: "rke2", Repo: "rancher/rke2", Number: 4, Branch: "release-1.37"}
-	run = &releasebot.BumpRun{
-		Plan: &releasebot.BumpPlan{Month: "2026-11", Targets: []*releasebot.BumpTarget{target, canal},
-			Groups: []*releasebot.BumpGroup{
-				{Product: "rke2", Main: releasebot.BumpIssue{Repo: "rancher/rke2", Number: 1, Title: "Bump x"},
-					Backports: []*releasebot.BumpIssue{backport}},
-				{Product: "rke2", Main: releasebot.BumpIssue{Repo: "rancher/rke2", Number: 3, Title: "Update Canal"},
-					Backports: []*releasebot.BumpIssue{canalBackport}},
-			}},
-		Final: &releasebot.Progress{Jobs: []releasebot.JobRecord{
-			{Job: releasebot.JenkinsJob{Name: "rke2-bumps-137"}, State: "finished", Result: "SUCCESS",
-				BuildURL: url + "/job/r/job/v/7/"},
-			{Job: releasebot.JenkinsJob{Name: "rke2-bumps-137-canal"}, State: "finished", Result: "SUCCESS",
-				BuildURL: url + "/job/r/job/c/8/"},
-		}},
-	}
+	run = bumpReportRun(url)
 	runFile = filepath.Join(dir, "bumps-run-plan.json")
 	if err := releasebot.SaveBumpRun(runFile, run); err != nil {
 		t.Fatal(err)
 	}
 
 	return o, cfg, run, runFile
+}
+
+// bumpReportRun is a finished bump run: one generic and one Canal job, both passed.
+func bumpReportRun(url string) *releasebot.BumpRun {
+	target := &releasebot.BumpTarget{
+		Product: "rke2", Branch: "release-1.37", Version: "v1.37.2-rc1+rke2r1",
+		Checks: []releasebot.BumpCheck{{
+			What: "rke2-x chart 1.0", Cmd: "sudo grep -h chart-url /x.yaml",
+			Expected: "rke2-x-1.0.tgz", Issue: 2,
+		}},
+	}
+	canal := &releasebot.BumpTarget{
+		Product: "rke2", Branch: "release-1.37", Version: "v1.37.2-rc1+rke2r1",
+		JobPath: "r/c", JobName: "canal", Checks: []releasebot.BumpCheck{{
+			What: "rke2-canal chart 2.0",
+			Cmd:  "sudo grep -h chart-url /c.yaml", Expected: "rke2-canal-2.0.tgz", Issue: 4,
+		}},
+	}
+	backport := &releasebot.BumpIssue{Product: "rke2", Repo: "rancher/rke2", Number: 2, Branch: "release-1.37"}
+	canalBackport := &releasebot.BumpIssue{Product: "rke2", Repo: "rancher/rke2", Number: 4, Branch: "release-1.37"}
+
+	return &releasebot.BumpRun{
+		Plan: &releasebot.BumpPlan{
+			Month: "2026-11", Targets: []*releasebot.BumpTarget{target, canal},
+			Groups: []*releasebot.BumpGroup{
+				{
+					Product: "rke2", Main: releasebot.BumpIssue{Repo: "rancher/rke2", Number: 1, Title: "Bump x"},
+					Backports: []*releasebot.BumpIssue{backport},
+				},
+				{
+					Product: "rke2", Main: releasebot.BumpIssue{Repo: "rancher/rke2", Number: 3, Title: "Update Canal"},
+					Backports: []*releasebot.BumpIssue{canalBackport},
+				},
+			},
+		},
+		Final: &releasebot.Progress{Jobs: []releasebot.JobRecord{
+			{
+				Job: releasebot.JenkinsJob{Name: "rke2-bumps-137"}, State: "finished", Result: "SUCCESS",
+				BuildURL: url + "/job/r/job/v/7/",
+			},
+			{
+				Job: releasebot.JenkinsJob{Name: "rke2-bumps-137-canal"}, State: "finished", Result: "SUCCESS",
+				BuildURL: url + "/job/r/job/c/8/",
+			},
+		}},
+	}
 }
 
 // -bumps-accept takes issue numbers separated by commas, nothing else.

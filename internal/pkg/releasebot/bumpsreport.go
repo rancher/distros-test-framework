@@ -430,8 +430,10 @@ func ParseBumpMD(md string) ([]BumpSection, error) {
 	for _, line := range strings.Split(md, "\n") {
 		if m := sectionHeader.FindStringSubmatch(line); m != nil {
 			n, _ := strconv.Atoi(m[2])
-			cur = &BumpSection{Repo: m[1], Issue: n, Backports: issueNumbers(m[3]), Open: issueNumbers(m[4]),
-				Commit: issueNumbers(m[5])}
+			cur = &BumpSection{
+				Repo: m[1], Issue: n, Backports: issueNumbers(m[3]), Open: issueNumbers(m[4]),
+				Commit: issueNumbers(m[5]),
+			}
 			body = nil
 			continue
 		}

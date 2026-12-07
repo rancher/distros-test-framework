@@ -84,13 +84,17 @@ func PlanBumps(ctx context.Context, src bumpSource, cfg *BumpConfig, month strin
 		switch {
 		case g.Main.Number == 0:
 			for _, bp := range g.Backports {
-				plan.Person = append(plan.Person, BumpProblem{Repo: bp.Repo, Number: bp.Number, Title: bp.Title,
-					Reason: "no main issue: its body names none and no To Test issue has its title"})
+				plan.Person = append(plan.Person, BumpProblem{
+					Repo: bp.Repo, Number: bp.Number, Title: bp.Title,
+					Reason: "no main issue: its body names none and no To Test issue has its title",
+				})
 			}
 			continue
 		case len(g.Backports) == 0:
-			plan.Person = append(plan.Person, BumpProblem{Repo: g.Main.Repo, Number: g.Main.Number, Title: g.Main.Title,
-				Reason: "no open backport issue: master is never validated"})
+			plan.Person = append(plan.Person, BumpProblem{
+				Repo: g.Main.Repo, Number: g.Main.Number, Title: g.Main.Title,
+				Reason: "no open backport issue: master is never validated",
+			})
 		}
 		plan.Groups = append(plan.Groups, g)
 	}
@@ -216,8 +220,10 @@ func classifyBump(
 		return nil, problem("not a bump"), nil
 	}
 
-	issue := &BumpIssue{Product: product, Repo: pi.Repo, Number: pi.Number, Title: pi.Title, URL: pi.URL,
-		Branch: BranchOf(pi.Title)}
+	issue := &BumpIssue{
+		Product: product, Repo: pi.Repo, Number: pi.Number, Title: pi.Title, URL: pi.URL,
+		Branch: BranchOf(pi.Title),
+	}
 	if issue.Branch == "" {
 		// the main issue: reported with its backports, never validated itself
 		return issue, nil, nil
@@ -387,9 +393,11 @@ func conflictingChecks(t *BumpTarget, issues []*BumpIssue) []BumpProblem {
 				continue
 			}
 			b := issues[slices.IndexFunc(issues, func(b *BumpIssue) bool { return b.Number == n })]
-			problems = append(problems, BumpProblem{Repo: b.Repo, Number: b.Number, Title: b.Title,
+			problems = append(problems, BumpProblem{
+				Repo: b.Repo, Number: b.Number, Title: b.Title,
 				Reason: fmt.Sprintf("%s is bumped to %d versions (%s): one job cannot check them all",
-					k, len(versions[k]), strings.Join(versions[k], ", "))})
+					k, len(versions[k]), strings.Join(versions[k], ", ")),
+			})
 		}
 	}
 
@@ -535,9 +543,11 @@ func followNewerBumps(
 				return nil, nil, replaceErr
 			}
 		case !slices.ContainsFunc(person, func(p BumpProblem) bool { return p.Number == issue.Number }):
-			person = append(person, BumpProblem{Repo: issue.Repo, Number: issue.Number, Title: issue.Title,
+			person = append(person, BumpProblem{
+				Repo: issue.Repo, Number: issue.Number, Title: issue.Title,
 				Reason: fmt.Sprintf("%s at %.12s sets %s %s to %q in %s, where its PR set %s: not one newer version",
-					t.Branch, t.Version, f[0], f[1], strings.Join(at.versions, ", "), at.path, f[2])})
+					t.Branch, t.Version, f[0], f[1], strings.Join(at.versions, ", "), at.path, f[2]),
+			})
 		}
 	}
 

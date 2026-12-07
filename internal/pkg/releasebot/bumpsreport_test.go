@@ -36,16 +36,22 @@ const bumpConsole = "[2026-11-25T04:38:52.413Z] rke2 version v1.37.2+dev.4b02702
 func canalValidated() (group *BumpGroup, validated map[string]*BranchResult) {
 	target := &BumpTarget{Product: "rke2", Branch: "release-1.37", Version: "4b0270244ca6d1a2", Commit: true}
 	target.Checks = []BumpCheck{
-		{What: "rke2-canal chart 3.33.101-build20261120", Issue: 11921,
+		{
+			What: "rke2-canal chart 3.33.101-build20261120", Issue: 11921,
 			Cmd:      "sudo grep -h chart-url /var/lib/rancher/rke2/data/*/charts/rke2-canal.yaml",
-			Expected: "rke2-canal-3.33.101-build20261120.tgz"},
-		{What: "hardened-calico image v3.33.1-build20261120", Issue: 11921,
+			Expected: "rke2-canal-3.33.101-build20261120.tgz",
+		},
+		{
+			What: "hardened-calico image v3.33.1-build20261120", Issue: 11921,
 			Cmd:      "kubectl get node -o yaml : | grep rancher/hardened-calico",
-			Expected: "rancher/hardened-calico:v3.33.1-build20261120"},
+			Expected: "rancher/hardened-calico:v3.33.1-build20261120",
+		},
 	}
 	version, results := ParseBumpConsole(bumpConsole)
-	group = &BumpGroup{Product: "rke2", Main: BumpIssue{Repo: "rancher/rke2", Number: 11882, Title: "Update Canal"},
-		Backports: []*BumpIssue{{Repo: "rancher/rke2", Number: 11921, Branch: "release-1.37"}}}
+	group = &BumpGroup{
+		Product: "rke2", Main: BumpIssue{Repo: "rancher/rke2", Number: 11882, Title: "Update Canal"},
+		Backports: []*BumpIssue{{Repo: "rancher/rke2", Number: 11921, Branch: "release-1.37"}},
+	}
 
 	return group, map[string]*BranchResult{"release-1.37": {
 		Target: target, Version: version, NodeOS: "sles15", Arch: "amd64", Results: results,
@@ -303,9 +309,11 @@ func TestPostBumpMDAgainInTheMonth(t *testing.T) {
 		&BumpIssue{Repo: "rancher/rke2", Number: 11922, Branch: "release-1.37"},
 		&BumpIssue{Repo: "rancher/rke2", Number: 11923, Branch: "release-1.36"})
 	validated["release-1.37"].Target.Checks = append(validated["release-1.37"].Target.Checks,
-		BumpCheck{What: "rke2-canal chart 3.33.101-build20261120", Issue: 11922,
+		BumpCheck{
+			What: "rke2-canal chart 3.33.101-build20261120", Issue: 11922,
 			Cmd:      "sudo grep -h chart-url /var/lib/rancher/rke2/data/*/charts/rke2-canal.yaml",
-			Expected: "rke2-canal-3.33.101-build20261120.tgz"})
+			Expected: "rke2-canal-3.33.101-build20261120.tgz",
+		})
 	post()
 
 	md, _ := os.ReadFile(file)
@@ -448,7 +456,8 @@ func TestControllerLimitIdle(t *testing.T) {
 func TestSchedulerLimitForRaises(t *testing.T) {
 	b := &scriptBuilder{}
 	jobs := []JenkinsJob{
-		{Name: "a", Controller: "mower", Path: "a", Phase: 1}, {Name: "b", Controller: "mower", Path: "b", Phase: 1},
+		{Name: "a", Controller: "mower", Path: "a", Phase: 1},
+		{Name: "b", Controller: "mower", Path: "b", Phase: 1},
 		{Name: "c", Controller: "mower", Path: "c", Phase: 1},
 	}
 	s := &Scheduler{
@@ -466,7 +475,8 @@ func TestSchedulerLimitForRaises(t *testing.T) {
 func TestSchedulerLimitFor(t *testing.T) {
 	b := &scriptBuilder{}
 	jobs := []JenkinsJob{
-		{Name: "a", Controller: "mower", Path: "a", Phase: 1}, {Name: "b", Controller: "mower", Path: "b", Phase: 1},
+		{Name: "a", Controller: "mower", Path: "a", Phase: 1},
+		{Name: "b", Controller: "mower", Path: "b", Phase: 1},
 		{Name: "c", Controller: "mower", Path: "c", Phase: 1},
 	}
 	s := &Scheduler{
@@ -488,18 +498,27 @@ func TestRenderBumpMDTwoJobsOnABranch(t *testing.T) {
 	delete(validated, "release-1.37")
 	validated["rke2-bumps-137-canal"].Target.JobName = "canal"
 
-	gateway := &BumpGroup{Product: "rke2", Main: BumpIssue{Repo: "rancher/rke2", Number: 11722, Title: "Bump gateway-api"},
-		Backports: []*BumpIssue{{Repo: "rancher/rke2", Number: 11742, Branch: "release-1.37"}}}
-	generic := &BumpTarget{Product: "rke2", Branch: "release-1.37", Version: "v1.37.2-rc1+rke2r1",
-		Checks: []BumpCheck{{What: "rke2-gateway-api-crd chart 1.7.1", Issue: 11742,
+	gateway := &BumpGroup{
+		Product: "rke2", Main: BumpIssue{Repo: "rancher/rke2", Number: 11722, Title: "Bump gateway-api"},
+		Backports: []*BumpIssue{{Repo: "rancher/rke2", Number: 11742, Branch: "release-1.37"}},
+	}
+	generic := &BumpTarget{
+		Product: "rke2", Branch: "release-1.37", Version: "v1.37.2-rc1+rke2r1",
+		Checks: []BumpCheck{{
+			What: "rke2-gateway-api-crd chart 1.7.1", Issue: 11742,
 			Cmd:      "sudo grep -h chart-url /var/lib/rancher/rke2/data/*/charts/rke2-gateway-api-crd.yaml",
-			Expected: "rke2-gateway-api-crd-1.7.1.tgz"}}}
+			Expected: "rke2-gateway-api-crd-1.7.1.tgz",
+		}},
+	}
 	nodes, flags := clusterConfig("server_flags = \"profile: cis\\nselinux: true\\ncni: cilium\"\n" +
 		"nodes = [\n  {\n    count = 1\n    role  = [\"etcd\", \"cp\", \"worker\"]\n  }\n]\n")
-	validated["rke2-bumps-137"] = &BranchResult{Target: generic, NodeOS: "rhel9", Arch: "amd64", Nodes: nodes,
+	validated["rke2-bumps-137"] = &BranchResult{
+		Target: generic, NodeOS: "rhel9", Arch: "amd64", Nodes: nodes,
 		Flags: flags, Version: "rke2 version v1.37.2-rc1+rke2r1 (1234abcd)", Results: []BumpResult{{
 			Cmd: generic.Checks[0].Cmd, Expected: "rke2-gateway-api-crd-1.7.1.tgz",
-			Output: []string{"chart-url: rke2-gateway-api-crd-1.7.1.tgz"}}}}
+			Output: []string{"chart-url: rke2-gateway-api-crd-1.7.1.tgz"},
+		}},
+	}
 
 	md, err := RenderBumpMD("rke2", "2026-11", []*BumpGroup{canal, gateway}, validated)
 	if err != nil {
@@ -559,11 +578,17 @@ func TestRenderBumpMDOneBlockPerCommand(t *testing.T) {
 		{What: "traefik-crd chart 40.1.8", Cmd: cmd, Expected: "traefik-crd-40.1.8.tgz", Issue: 2},
 		{What: "traefik chart 40.1.8", Cmd: cmd, Expected: "traefik-40.1.8.tgz", Issue: 2},
 	}}
-	group := &BumpGroup{Product: "k3s", Main: BumpIssue{Repo: "k3s-io/k3s", Number: 1, Title: "Bump traefik"},
-		Backports: []*BumpIssue{{Repo: "k3s-io/k3s", Number: 2, Branch: "release-1.36"}}}
-	validated := map[string]*BranchResult{"k3s-bumps-136": {Target: target, Version: "k3s version v1.36.6 (55d0a922)",
-		Results: []BumpResult{{Cmd: cmd, Expected: "traefik-crd-40.1.8.tgz", Output: out},
-			{Cmd: cmd, Expected: "traefik-40.1.8.tgz", Output: out}}}}
+	group := &BumpGroup{
+		Product: "k3s", Main: BumpIssue{Repo: "k3s-io/k3s", Number: 1, Title: "Bump traefik"},
+		Backports: []*BumpIssue{{Repo: "k3s-io/k3s", Number: 2, Branch: "release-1.36"}},
+	}
+	validated := map[string]*BranchResult{"k3s-bumps-136": {
+		Target: target, Version: "k3s version v1.36.6 (55d0a922)",
+		Results: []BumpResult{
+			{Cmd: cmd, Expected: "traefik-crd-40.1.8.tgz", Output: out},
+			{Cmd: cmd, Expected: "traefik-40.1.8.tgz", Output: out},
+		},
+	}}
 
 	md, err := RenderBumpMD("k3s", "2026-11", []*BumpGroup{group}, validated)
 	if err != nil {
@@ -600,9 +625,11 @@ func TestRenderBumpMDShowsClusterHealth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"4. Verify cluster health: list the cluster's nodes and pods.",
+	for _, want := range []string{
+		"4. Verify cluster health: list the cluster's nodes and pods.",
 		"$ kubectl get nodes -o wide --no-headers\n<REDACTED_HOST>   Ready   control-plane,etcd",
-		"$ kubectl get pods -o wide --no-headers -A\nkube-system   coredns-967bdb7cf-cz2pl   1/1   Running"} {
+		"$ kubectl get pods -o wide --no-headers -A\nkube-system   coredns-967bdb7cf-cz2pl   1/1   Running",
+	} {
 		if !strings.Contains(md, want) {
 			t.Fatalf("MD lacks %q:\n%s", want, md)
 		}
@@ -713,14 +740,20 @@ func TestPostBumpMDNeverPostsTwice(t *testing.T) {
 func TestRenderBumpMDOneJobManyIssues(t *testing.T) {
 	canal, validated := canalValidated()
 	r := validated["release-1.37"]
-	gateway := BumpCheck{What: "rke2-gateway-api-crd chart 1.7.1", Issue: 11742,
+	gateway := BumpCheck{
+		What: "rke2-gateway-api-crd chart 1.7.1", Issue: 11742,
 		Cmd:      "sudo grep -h chart-url /var/lib/rancher/rke2/data/*/charts/rke2-gateway-api-crd.yaml",
-		Expected: "rke2-gateway-api-crd-1.7.1.tgz"}
+		Expected: "rke2-gateway-api-crd-1.7.1.tgz",
+	}
 	r.Target.Checks = append(r.Target.Checks, gateway)
-	r.Results = append(r.Results, BumpResult{Cmd: gateway.Cmd, Expected: gateway.Expected,
-		Output: []string{"chart-url: rke2-gateway-api-crd-1.7.1.tgz"}})
-	gatewayGroup := &BumpGroup{Product: "rke2", Main: BumpIssue{Repo: "rancher/rke2", Number: 11722, Title: "Bump gateway"},
-		Backports: []*BumpIssue{{Repo: "rancher/rke2", Number: 11742, Branch: "release-1.37"}}}
+	r.Results = append(r.Results, BumpResult{
+		Cmd: gateway.Cmd, Expected: gateway.Expected,
+		Output: []string{"chart-url: rke2-gateway-api-crd-1.7.1.tgz"},
+	})
+	gatewayGroup := &BumpGroup{
+		Product: "rke2", Main: BumpIssue{Repo: "rancher/rke2", Number: 11722, Title: "Bump gateway"},
+		Backports: []*BumpIssue{{Repo: "rancher/rke2", Number: 11742, Branch: "release-1.37"}},
+	}
 
 	md, err := RenderBumpMD("rke2", "2026-11", []*BumpGroup{canal, gatewayGroup}, validated)
 	if err != nil {

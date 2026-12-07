@@ -677,14 +677,15 @@ func TestListenerDoesNotBlockAfterBadEnds(t *testing.T) {
 	}
 }
 
-// A run's progress is saved at each change; after a restart (the old process killed) it resumes in
-// its own thread from what was saved, takes `stop` there, and is removed from the state once over.
-func TestListenerResumesSavedRuns(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.json")
+// killAfterSave starts a run that saves its progress to path, then kills its process.
+func killAfterSave(t *testing.T, path string) {
+	t.Helper()
 	tl := newTestListener(t, nil)
 	tl.StatePath = path
-	saved := Progress{RequestID: "rb-1", Stage: StageJobs,
-		Jobs: []JobRecord{{Job: JenkinsJob{Name: "smoke", Version: "v1"}, State: jobRunning, BuildURL: "b/1"}}}
+	saved := Progress{
+		RequestID: "rb-1", Stage: StageJobs,
+		Jobs: []JobRecord{{Job: JenkinsJob{Name: "smoke", Version: "v1"}, State: jobRunning, BuildURL: "b/1"}},
+	}
 	tl.Plan = func(context.Context, string) (*Planned, error) {
 		killedWhileRunning := func(ctx context.Context, rc *RunControl) error {
 			_ = rc.Save(saved)
@@ -700,6 +701,13 @@ func TestListenerResumesSavedRuns(t *testing.T) {
 	waitFile(t, path, `"build_url":"b/1"`)
 	kill()
 	tl.Wait()
+}
+
+// A run's progress is saved at each change; after a restart (the old process killed) it resumes in
+// its own thread from what was saved, takes `stop` there, and is removed from the state once over.
+func TestListenerResumesSavedRuns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	killAfterSave(t, path)
 
 	next := newTestListener(t, nil)
 	next.StatePath = path

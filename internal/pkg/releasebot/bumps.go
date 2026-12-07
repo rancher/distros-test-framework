@@ -100,8 +100,10 @@ func (c *BumpConfig) titleChecks(issue *BumpIssue) []BumpCheck {
 	var checks []BumpCheck
 	for _, tc := range c.TitleChecks {
 		if tc.title.MatchString(title) {
-			checks = append(checks, BumpCheck{What: tc.What + " v" + version, Cmd: tc.Cmd, Issue: issue.Number,
-				Expected: strings.ReplaceAll(tc.Expected, "{{VERSION}}", version)})
+			checks = append(checks, BumpCheck{
+				What: tc.What + " v" + version, Cmd: tc.Cmd, Issue: issue.Number,
+				Expected: strings.ReplaceAll(tc.Expected, "{{VERSION}}", version),
+			})
 		}
 	}
 
@@ -794,8 +796,10 @@ func GroupBumps(issues []*BumpIssue) []*BumpGroup {
 
 		g := mains[key(i, i.Parent)]
 		if g == nil {
-			g = &BumpGroup{Product: i.Product, Main: BumpIssue{Product: i.Product, Repo: i.Repo, Number: i.Parent,
-				Title: releasePrefix.ReplaceAllString(i.Title, "")}}
+			g = &BumpGroup{Product: i.Product, Main: BumpIssue{
+				Product: i.Product, Repo: i.Repo, Number: i.Parent,
+				Title: releasePrefix.ReplaceAllString(i.Title, ""),
+			}}
 			mains[key(i, i.Parent)] = g
 			groups = append(groups, g)
 		}

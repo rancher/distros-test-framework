@@ -90,9 +90,13 @@ func TestPureBump(t *testing.T) {
 		"k3s manifest chart url": {{Name: "manifests/traefik.yaml", Patch: traefikManifestPatch}},
 		"go.sum":                 {{Name: "go.sum", Patch: "-a v1 h1:x\n+a v2 h1:y\n+b v1 h1:z"}},
 		// k3s#14993: a CI line fixed with the bump
-		"CI file": {{Name: ".github/workflows/integration.yaml",
-			Patch: "-      run: go tool covdata\n+      run: sudo -E env go tool covdata"},
-			{Name: "manifests/traefik.yaml", Patch: traefikManifestPatch}},
+		"CI file": {
+			{
+				Name:  ".github/workflows/integration.yaml",
+				Patch: "-      run: go tool covdata\n+      run: sudo -E env go tool covdata",
+			},
+			{Name: "manifests/traefik.yaml", Patch: traefikManifestPatch},
+		},
 	} {
 		if ok, why := PureBump(files); !ok {
 			t.Fatalf("%s: not a pure bump: %s", name, why)
@@ -174,8 +178,10 @@ func TestBumpChecks(t *testing.T) {
 // One job per branch: every check in -cmd/-expectedValue, the install mode of an RC or a commit, an
 // 8-character hostname prefix; a check the job cannot be given (a comma) is refused.
 func TestBumpTargetJob(t *testing.T) {
-	cfg := &BumpConfig{PrefixBase: "fmor",
-		Jobs: map[string]string{"rke2": "distros_qa/rke2-tests/rke2-version-bump_qainfra"}}
+	cfg := &BumpConfig{
+		PrefixBase: "fmor",
+		Jobs:       map[string]string{"rke2": "distros_qa/rke2-tests/rke2-version-bump_qainfra"},
+	}
 	target := &BumpTarget{Product: "rke2", Branch: "release-1.37", Version: "0123abcd", Commit: true, Checks: []BumpCheck{
 		{What: "a", Cmd: "sudo grep -h chart-url /x/a.yaml", Expected: "a-1.tgz"},
 		{What: "b", Cmd: "kubectl get node -o yaml : | grep rancher/b", Expected: "rancher/b:v2"},
@@ -359,8 +365,10 @@ func planSource() *fakeBumpSource {
 			// on the board too
 			10: {{Repo: "rancher/rke2", Number: 11, Title: "[Release 1.37] Bump gateway API to 1.7.0"}},
 			40: {
-				{Repo: "rancher/rke2", Number: 41, Title: "[Release-1.35] Update Cilium chart to 1.20.501",
-					Body: "Backport #40"},
+				{
+					Repo: "rancher/rke2", Number: 41, Title: "[Release-1.35] Update Cilium chart to 1.20.501",
+					Body: "Backport #40",
+				},
 				// not merged
 				{Repo: "rancher/rke2", Number: 42, Title: "[Release-1.36] Update Cilium chart to 1.20.501"},
 			},
@@ -451,8 +459,10 @@ const metricsServerPatch = `@@ -49,8 +49,8 @@ xargs -n1 -t $PULL_CMD_CORE << EOF
 // (the only one, or the one named after it: Traefik's two charts), in the chart file on the node; with
 // no chart, two charts neither named after it, or on K3s, it is left to a person.
 func TestBumpValuesChecks(t *testing.T) {
-	chart := PRFile{Name: "charts/chart_versions.yaml",
-		Patch: "-  - version: 3.14.004\n+  - version: 3.14.7\n     filename: /charts/rke2-metrics-server.yaml"}
+	chart := PRFile{
+		Name:  "charts/chart_versions.yaml",
+		Patch: "-  - version: 3.14.004\n+  - version: 3.14.7\n     filename: /charts/rke2-metrics-server.yaml",
+	}
 	images := PRFile{Name: "scripts/build-images", Patch: metricsServerPatch}
 
 	checks, unsupported := BumpChecks("rke2", []PRFile{chart, images}, []string{"hardened-k8s-metrics-server"})
@@ -505,13 +515,12 @@ func TestBumpValuesChecks(t *testing.T) {
 	}
 }
 
-// An issue runs on the job that installs the CNI its checks need (canal on the canal job), the others
-// on the product's; one needing two CNIs goes to a person.
-func TestBumpRoutesByCNI(t *testing.T) {
+// cniRoutingSource has a Canal backport, a generic one, and one whose checks need both CNI installs.
+func cniRoutingSource() *fakeBumpSource {
 	cniPatch := func(chart, version string) string {
 		return "-  - version: 0.0.1\n+  - version: " + version + "\n     filename: /charts/" + chart + ".yaml"
 	}
-	src := &fakeBumpSource{
+	return &fakeBumpSource{
 		issues: map[string][]projectIssue{"rancher/31": {
 			{Repo: "rancher/rke2", Number: 60, Title: "Update Canal"},
 			{Repo: "rancher/rke2", Number: 61, Title: "[Release 1.37] Update Canal", Body: "#60"},
@@ -528,16 +537,26 @@ func TestBumpRoutesByCNI(t *testing.T) {
 		files: map[int][]PRFile{
 			161: {{Name: "charts/chart_versions.yaml", Patch: cniPatch("rke2-canal", "3.33.101")}},
 			163: {{Name: "charts/chart_versions.yaml", Patch: gatewayAPIPatch}},
-			165: {{Name: "charts/chart_versions.yaml",
-				Patch: cniPatch("rke2-canal", "3.33.101") + "\n" + cniPatch("rke2-cilium", "1.20.501")}},
+			165: {{
+				Name:  "charts/chart_versions.yaml",
+				Patch: cniPatch("rke2-canal", "3.33.101") + "\n" + cniPatch("rke2-cilium", "1.20.501"),
+			}},
 		},
 		head: "deadbeef",
 	}
-	cfg := &BumpConfig{PrefixBase: "fmor", Jobs: map[string]string{"k3s": "k", "rke2": "r/generic"},
+}
+
+// An issue runs on the job that installs the CNI its checks need (canal on the canal job), the others
+// on the product's; one needing two CNIs goes to a person.
+func TestBumpRoutesByCNI(t *testing.T) {
+	src := cniRoutingSource()
+	cfg := &BumpConfig{
+		PrefixBase: "fmor", Jobs: map[string]string{"k3s": "k", "rke2": "r/generic"},
 		CNIJobs: map[string][]CNIJob{"rke2": {
 			{Name: "canal", Job: "r/canal", Components: []string{"rke2-canal", "hardened-calico"}},
 			{Name: "cilium", Job: "r/generic", Components: []string{"rke2-cilium"}},
-		}}}
+		}},
+	}
 
 	plan, err := PlanBumps(testContext(t), src, cfg, "2026-11")
 	if err != nil {
@@ -565,34 +584,49 @@ func TestBumpRoutesByCNI(t *testing.T) {
 	}
 }
 
-// A backport the captain accepts is validated although its PR changes more than versions (a package
-// line), and the older Traefik it set follows the branch's newer one instead of conflicting with the
-// issue that bumped it; one not accepted, or with nothing to check, stays with a person.
-func TestPlanBumpsAcceptsACaptainsIssue(t *testing.T) {
+// acceptedBumpsSource has two accepted backports (one an older Traefik a newer bump replaced) and two
+// that stay with a person.
+func acceptedBumpsSource() *fakeBumpSource {
 	traefik := func(from, to string) string {
 		return "-  - version: " + from + "\n+  - version: " + to + "\n     filename: /charts/rke2-traefik.yaml\n"
 	}
 	issue := func(n int, title string) []projectIssue {
-		return []projectIssue{{Repo: "rancher/rke2", Number: n - 1, Title: title},
-			{Repo: "rancher/rke2", Number: n, Title: "[Release 1.36] " + title, Body: fmt.Sprintf("#%d", n-1)}}
+		return []projectIssue{
+			{Repo: "rancher/rke2", Number: n - 1, Title: title},
+			{Repo: "rancher/rke2", Number: n, Title: "[Release 1.36] " + title, Body: fmt.Sprintf("#%d", n-1)},
+		}
 	}
-	src := &fakeBumpSource{
+
+	return &fakeBumpSource{
 		issues: map[string][]projectIssue{"rancher/31": slices.Concat(issue(61, "Bump Traefik to v3.7.20"),
 			issue(71, "Bump gateway-api to 1.7.0"), issue(81, "Bump Traefik to v3.7.19"), issue(91, "Bump x"))},
-		prs: map[int][]BumpPR{61: {{Number: 161, Base: "release-1.36"}}, 71: {{Number: 171, Base: "release-1.36"}},
-			81: {{Number: 171, Base: "release-1.36"}}, 91: {{Number: 191, Base: "release-1.36"}}},
+		prs: map[int][]BumpPR{
+			61: {{Number: 161, Base: "release-1.36"}}, 71: {{Number: 171, Base: "release-1.36"}},
+			81: {{Number: 171, Base: "release-1.36"}}, 91: {{Number: 191, Base: "release-1.36"}},
+		},
 		files: map[int][]PRFile{
 			161: {{Name: "charts/chart_versions.yaml", Patch: traefik("40.1.27", "40.1.28")}},
-			171: {{Name: "charts/chart_versions.yaml",
-				Patch: traefik("40.1.022", "40.1.27") + "     bootstrap: false\n-    package: rke2-traefik-1.34-1.36"}},
+			171: {{
+				Name:  "charts/chart_versions.yaml",
+				Patch: traefik("40.1.022", "40.1.27") + "     bootstrap: false\n-    package: rke2-traefik-1.34-1.36",
+			}},
 			191: {{Name: "charts/chart_versions.yaml", Patch: "-  bootstrap: false\n+  bootstrap: true"}},
 		},
 		head: "deadbeef",
 		atRef: map[string]string{"deadbeef|charts/chart_versions.yaml": "charts:\n" + strings.ReplaceAll(
 			strings.TrimPrefix(traefik("40.1.27", "40.1.28"), "-  - version: 40.1.27\n"), "+", "")},
-		later: map[string][]fakeCommit{"charts/chart_versions.yaml": {{by: "rancher/rke2#12010",
-			patch: traefik("40.1.27", "40.1.28")}}},
+		later: map[string][]fakeCommit{"charts/chart_versions.yaml": {{
+			by:    "rancher/rke2#12010",
+			patch: traefik("40.1.27", "40.1.28"),
+		}}},
 	}
+}
+
+// A backport the captain accepts is validated although its PR changes more than versions (a package
+// line), and the older Traefik it set follows the branch's newer one instead of conflicting with the
+// issue that bumped it; one not accepted, or with nothing to check, stays with a person.
+func TestPlanBumpsAcceptsACaptainsIssue(t *testing.T) {
+	src := acceptedBumpsSource()
 	cfg := &BumpConfig{PrefixBase: "fmor", Jobs: map[string]string{"rke2": "r"}, Accepted: []int{71, 91}}
 
 	plan, err := PlanBumps(testContext(t), src, cfg, "2026-11")
@@ -692,8 +726,10 @@ func TestPlanBumpsChecksABackportFromItsMainPR(t *testing.T) {
 			{Repo: "rancher/rke2", Number: 61, Title: "[Release-1.37] Bump x", Body: "#60"},
 		}},
 		prs: map[int][]BumpPR{50: {{Number: 150, Base: "master", MergeCommit: "m1"}}},
-		files: map[int][]PRFile{150: {{Name: "charts/chart_versions.yaml",
-			Patch: "-  - version: 1.49.002\n+  - version: 1.50.801\n     filename: /charts/rke2-coredns.yaml"}}},
+		files: map[int][]PRFile{150: {{
+			Name:  "charts/chart_versions.yaml",
+			Patch: "-  - version: 1.49.002\n+  - version: 1.50.801\n     filename: /charts/rke2-coredns.yaml",
+		}}},
 		head: "deadbeef",
 		atRef: map[string]string{"deadbeef|charts/chart_versions.yaml": "charts:\n  - version: 1.50.802\n" +
 			"    filename: /charts/rke2-coredns.yaml\n"},
@@ -735,10 +771,14 @@ func TestPlanBumpsFromMainKeepsTheRC(t *testing.T) {
 			71: {{Number: 171, Base: "release-1.37", MergeCommit: "b1"}},
 		},
 		files: map[int][]PRFile{
-			150: {{Name: "charts/chart_versions.yaml",
-				Patch: "-  - version: 1.49.002\n+  - version: 1.50.801\n     filename: /charts/rke2-coredns.yaml"}},
-			171: {{Name: "charts/chart_versions.yaml",
-				Patch: "-  - version: 3.0.0\n+  - version: 3.0.1\n     filename: /charts/rke2-metrics-server.yaml"}},
+			150: {{
+				Name:  "charts/chart_versions.yaml",
+				Patch: "-  - version: 1.49.002\n+  - version: 1.50.801\n     filename: /charts/rke2-coredns.yaml",
+			}},
+			171: {{
+				Name:  "charts/chart_versions.yaml",
+				Patch: "-  - version: 3.0.0\n+  - version: 3.0.1\n     filename: /charts/rke2-metrics-server.yaml",
+			}},
 		},
 		tags:     []string{"v1.37.3-rc1+rke2r1"},
 		contains: map[string]bool{"v1.37.3-rc1+rke2r1|b1": true},
@@ -771,8 +811,10 @@ func TestPlanBumpsFromMainUsesTheHeadOverAnOldRC(t *testing.T) {
 			{Repo: "rancher/rke2", Number: 51, Title: "[Release-1.37] Update CoreDNS chart to 1.50.801", Body: "#50"},
 		}},
 		prs: map[int][]BumpPR{50: {{Number: 150, Base: "master", MergeCommit: "m1"}}},
-		files: map[int][]PRFile{150: {{Name: "charts/chart_versions.yaml",
-			Patch: "-  - version: 1.49.002\n+  - version: 1.50.801\n     filename: /charts/rke2-coredns.yaml"}}},
+		files: map[int][]PRFile{150: {{
+			Name:  "charts/chart_versions.yaml",
+			Patch: "-  - version: 1.49.002\n+  - version: 1.50.801\n     filename: /charts/rke2-coredns.yaml",
+		}}},
 		tags: []string{"v1.37.3-rc1+rke2r1"},
 		head: "deadbeef",
 		atRef: map[string]string{
@@ -802,11 +844,15 @@ func TestPlanBumpsFromMainUsesTheHeadOverAnOldRC(t *testing.T) {
 // does not list, sends the job to the head.
 func TestPlanBumpsFromMainUnconfirmedOnTheRCUsesTheHead(t *testing.T) {
 	for name, pr := range map[string]PRFile{
-		"older version.sh default": {Name: "scripts/version.sh",
+		"older version.sh default": {
+			Name: "scripts/version.sh",
 			Patch: "-KLIPPERHELM_VERSION=${KLIPPERHELM_VERSION:-v0.13.3-build20261021}\n" +
-				"+KLIPPERHELM_VERSION=${KLIPPERHELM_VERSION:-v0.14.0-build20261117}"},
-		"chart not in the RC's file": {Name: "charts/chart_versions.yaml",
-			Patch: "-  - version: 1.49.002\n+  - version: 1.50.801\n     filename: /charts/rke2-coredns.yaml"},
+				"+KLIPPERHELM_VERSION=${KLIPPERHELM_VERSION:-v0.14.0-build20261117}",
+		},
+		"chart not in the RC's file": {
+			Name:  "charts/chart_versions.yaml",
+			Patch: "-  - version: 1.49.002\n+  - version: 1.50.801\n     filename: /charts/rke2-coredns.yaml",
+		},
 	} {
 		src := &fakeBumpSource{
 			issues: map[string][]projectIssue{"rancher/31": {
@@ -825,8 +871,10 @@ func TestPlanBumpsFromMainUnconfirmedOnTheRCUsesTheHead(t *testing.T) {
 					"    filename: /charts/rke2-metrics-server.yaml\n",
 			},
 		}
-		cfg := &BumpConfig{PrefixBase: "fmor", Jobs: map[string]string{"rke2": "r"},
-			VersionImages: map[string]map[string]string{"rke2": {"KLIPPERHELM_VERSION": "klipper-helm"}}}
+		cfg := &BumpConfig{
+			PrefixBase: "fmor", Jobs: map[string]string{"rke2": "r"},
+			VersionImages: map[string]map[string]string{"rke2": {"KLIPPERHELM_VERSION": "klipper-helm"}},
+		}
 
 		plan, err := PlanBumps(testContext(t), src, cfg, "2026-11")
 		if err != nil {
@@ -850,17 +898,21 @@ func TestPlanBumpsFromMainVersionDefaultOnTheRC(t *testing.T) {
 			{Repo: "rancher/rke2", Number: 51, Title: "[Release-1.37] Bump klipper-helm", Body: "#50"},
 		}},
 		prs: map[int][]BumpPR{50: {{Number: 150, Base: "master", MergeCommit: "m1"}}},
-		files: map[int][]PRFile{150: {{Name: "scripts/version.sh",
+		files: map[int][]PRFile{150: {{
+			Name: "scripts/version.sh",
 			Patch: "-KLIPPERHELM_VERSION=${KLIPPERHELM_VERSION:-v0.13.3-build20261021}\n" +
-				"+KLIPPERHELM_VERSION=${KLIPPERHELM_VERSION:-v0.14.0-build20261117}"}}},
+				"+KLIPPERHELM_VERSION=${KLIPPERHELM_VERSION:-v0.14.0-build20261117}",
+		}}},
 		tags: []string{"v1.37.3-rc1+rke2r1"},
 		head: "deadbeef",
 		atRef: map[string]string{"v1.37.3-rc1+rke2r1|scripts/version.sh": "" +
 			"KLIPPERLB_VERSION=${KLIPPERLB_VERSION:-v0.4.18}\n" +
 			"KLIPPERHELM_VERSION=${KLIPPERHELM_VERSION:-v0.14.0-build20261117}\n"},
 	}
-	cfg := &BumpConfig{PrefixBase: "fmor", Jobs: map[string]string{"rke2": "r"},
-		VersionImages: map[string]map[string]string{"rke2": {"KLIPPERHELM_VERSION": "klipper-helm"}}}
+	cfg := &BumpConfig{
+		PrefixBase: "fmor", Jobs: map[string]string{"rke2": "r"},
+		VersionImages: map[string]map[string]string{"rke2": {"KLIPPERHELM_VERSION": "klipper-helm"}},
+	}
 
 	plan, err := PlanBumps(testContext(t), src, cfg, "2026-11")
 	if err != nil {
@@ -916,7 +968,8 @@ func TestNewerVersion(t *testing.T) {
 // one PR set) or an older one go to a person.
 func TestPlanBumpsFollowsANewerBump(t *testing.T) {
 	cfg := &BumpConfig{PrefixBase: "fmor", Jobs: map[string]string{"rke2": "r"}, DefaultImages: map[string][]string{
-		"rke2": {"hardened-cni-plugins", "hardened-calico", "hardened-flannel", "hardened-multus-cni"}}}
+		"rke2": {"hardened-cni-plugins", "hardened-calico", "hardened-flannel", "hardened-multus-cni"},
+	}}
 
 	plan, err := PlanBumps(testContext(t), newerBumpSource(), cfg, "2026-11")
 	if err != nil {
@@ -960,22 +1013,28 @@ func newerBumpSource() *fakeBumpSource {
 		return canal + "-    ${REGISTRY}/rancher/" + image + ":" + from + "\n+    ${REGISTRY}/rancher/" + image + ":" + to
 	}
 	issue := func(n int, title string) []projectIssue {
-		return []projectIssue{{Repo: "rancher/rke2", Number: n - 1, Title: title},
-			{Repo: "rancher/rke2", Number: n, Title: "[Release 1.34] " + title, Body: fmt.Sprintf("#%d", n-1)}}
+		return []projectIssue{
+			{Repo: "rancher/rke2", Number: n - 1, Title: title},
+			{Repo: "rancher/rke2", Number: n, Title: "[Release 1.34] " + title, Body: fmt.Sprintf("#%d", n-1)},
+		}
 	}
 
 	return &fakeBumpSource{
 		issues: map[string][]projectIssue{"rancher/31": slices.Concat(
 			issue(61, "Update Canal"), issue(71, "Bump Calico"), issue(81, "Bump Multus"), issue(91, "Bump CNI plugins"))},
-		prs: map[int][]BumpPR{61: {{Number: 161, Base: "release-1.34", MergeCommit: "c1"}},
+		prs: map[int][]BumpPR{
+			61: {{Number: 161, Base: "release-1.34", MergeCommit: "c1"}},
 			71: {{Number: 171, Base: "release-1.34"}}, 81: {{Number: 181, Base: "release-1.34"}},
-			91: {{Number: 191, Base: "release-1.34"}}},
+			91: {{Number: 191, Base: "release-1.34"}},
+		},
 		files: map[int][]PRFile{
-			161: {{Name: "charts/chart_versions.yaml", Patch: "-  - version: 3.33.100-build20261022\n" +
-				"+  - version: 3.33.101-build20261120\n     filename: /charts/rke2-canal.yaml"},
+			161: {
+				{Name: "charts/chart_versions.yaml", Patch: "-  - version: 3.33.100-build20261022\n" +
+					"+  - version: 3.33.101-build20261120\n     filename: /charts/rke2-canal.yaml"},
 				{Name: "scripts/build-images", Patch: bump("hardened-cni-plugins", "v1.9.1", "v1.10.0-build20261110") +
 					"\n-    ${REGISTRY}/rancher/hardened-flannel:v0.28.10\n" +
-					"+    ${REGISTRY}/rancher/hardened-flannel:v0.28.11-build20261120"}},
+					"+    ${REGISTRY}/rancher/hardened-flannel:v0.28.11-build20261120"},
+			},
 			171: {{Name: "scripts/build-images", Patch: bump("hardened-calico", "v3.32.0", "v3.33.1-build20261120")}},
 			181: {{Name: "scripts/build-images", Patch: bump("hardened-multus-cni", "v4.0.0", "v4.1.0")}},
 			// canal's and cilium's cni-plugins, at two tags at the head
@@ -1078,10 +1137,12 @@ func TestBumpedBy(t *testing.T) {
 		"scripts/build-images":       `[{"sha":"i5"}, {"sha":"i4"}, {"sha":"i3"}, {"sha":"i2"}, {"sha":"i1"}, {"sha":"i0"}]`,
 	}
 	files := map[byte]string{'c': "charts/chart_versions.yaml", 'i': "scripts/build-images"}
-	patches := map[string]string{"c3": chart("rke2-other"), "c2": chart("rke2-canal"),
+	patches := map[string]string{
+		"c3": chart("rke2-other"), "c2": chart("rke2-canal"),
 		"i4": cilium + plugins, "i3": canal + plugins, "i2": canal + plugins,
 		// one tag for both CNIs in one commit: canal's section is not lost to cilium's
-		"i5": canal + calico + "\n" + cilium + calico}
+		"i5": canal + calico + "\n" + cilium + calico,
+	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sha, pulls := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/repos/rancher/rke2/commits/"), "/pulls")
