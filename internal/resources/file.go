@@ -2,39 +2,12 @@ package resources
 
 import (
 	"bytes"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 )
-
-// PrintFileContents prints the contents of the file as [] string.
-func PrintFileContents(f ...string) error {
-	for _, file := range f {
-		content, err := os.ReadFile(file)
-		if err != nil {
-			return ReturnLogError("failed to read file: %w\n", err)
-		}
-		fmt.Println(string(content) + "\n")
-	}
-
-	return nil
-}
-
-// PrintBase64Encoded prints the base64 encoded contents of the file as string.
-func PrintBase64Encoded(path string) error {
-	file, err := os.ReadFile(path)
-	if err != nil {
-		return ReturnLogError("failed to encode file %s: %w", file, err)
-	}
-
-	encoded := base64.StdEncoding.EncodeToString(file)
-	fmt.Println(encoded)
-
-	return nil
-}
 
 // ReplaceFileContents reads file from local path and replaces them based on key value pair provided.
 func ReplaceFileContents(filePath string, replaceKV map[string]string) error {
