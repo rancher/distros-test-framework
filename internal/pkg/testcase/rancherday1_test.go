@@ -272,6 +272,12 @@ func TestParseTargets(t *testing.T) {
 		t.Fatalf("single version fallback = %v, %v, %v", got, runs, err)
 	}
 
+	// The JJB default: VERSIONS empty, K8S_PREVIOUS_VERSIONS with the one previous release, no K8S_PREVIOUS_VERSION.
+	got, _, err = ParseTargets("", "v1.37.2+k3s1", "", "v1.37.3+k3s1", "", true)
+	if err != nil || !reflect.DeepEqual(got, []Target{{Version: "v1.37.3+k3s1", PreviousVersion: "v1.37.2+k3s1"}}) {
+		t.Fatalf("one-entry K8S_PREVIOUS_VERSIONS for INSTALL_VERSION = %v, %v", got, err)
+	}
+
 	got, runs, err = ParseTargets(" v1.37.3+k3s1, v1.36.7+k3s1,v1.35.11+k3s1", "v1.37.2+k3s1,v1.36.6+k3s1,v1.35.10+k3s1",
 		"1168,1167,1166", "v1.37.3+k3s1", "", true)
 	if err != nil {
