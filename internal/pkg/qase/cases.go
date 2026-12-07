@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strconv"
 
 	"github.com/onsi/ginkgo/v2"
 
@@ -83,18 +82,6 @@ func (cs CaseSpecs) ForTarget(perTarget map[string]bool, rename func(string) str
 	}
 
 	return out
-}
-
-// SpecReportCaseResults reports one result per case into QASE_RUN_ID, for suites that cover several cases.
-func (c Client) SpecReportCaseResults(
-	ctx context.Context, cluster *driver.Cluster, report *ginkgo.Report, cases CaseSpecs, reportSummary string,
-) error {
-	runID, err := strconv.ParseInt(qaseRunID, 10, 32)
-	if err != nil {
-		return fmt.Errorf("invalid QASE_RUN_ID: %w", err)
-	}
-
-	return c.SpecReportCaseResultsToRun(ctx, cluster, report, cases, runID, reportSummary)
 }
 
 // SpecReportCaseResultsToRun reports one result per case into runID, e.g. one run per tested version.

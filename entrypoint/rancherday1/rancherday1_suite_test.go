@@ -27,34 +27,33 @@ import (
 )
 
 var (
-	cluster         *driver.Cluster
-	infraConfig     *driver.InfraConfig
-	flags           *customflag.FlagConfig
-	cfg             *config.Env
-	day1            *testcase.RancherDay1
-	reportSummary   string
-	reportErr       error
-	err             error
-	kdmSource       string
-	version         string
-	previousVersion string
-	provisionNodes  string
-	importNodes     string
-	forceReset      bool
-	provisionCNI    string
-	importCNI       string
-	importServer    string
-	importWorker    string
-	importFiles     string
-	runProvision    bool
-	runImport       bool
-	runReboot       bool
-	runSnapshot     bool
-	releaseChecks   bool
-	qaseCaseSet     string
-	versionList     string
-	previousList    string
-	qaseRunList     string
+	cluster        *driver.Cluster
+	infraConfig    *driver.InfraConfig
+	flags          *customflag.FlagConfig
+	cfg            *config.Env
+	day1           *testcase.RancherDay1
+	reportSummary  string
+	reportErr      error
+	err            error
+	kdmSource      string
+	version        string
+	provisionNodes string
+	importNodes    string
+	forceReset     bool
+	provisionCNI   string
+	importCNI      string
+	importServer   string
+	importWorker   string
+	importFiles    string
+	runProvision   bool
+	runImport      bool
+	runReboot      bool
+	runSnapshot    bool
+	releaseChecks  bool
+	qaseCaseSet    string
+	versionList    string
+	previousList   string
+	qaseRunList    string
 	// day1Targets are the versions the provision and import workflows run on; the specs are built per entry.
 	day1Targets []testcase.Target
 	// qaseRuns lines up with day1Targets: version i's results go to run qaseRuns[i]. Empty: QASE_RUN_ID.
@@ -71,7 +70,6 @@ var envFlags = map[string]string{
 	"chartsArgs":                 "CHARTS_ARGS",
 	"kdmSource":                  "KDM_SOURCE",
 	"k8sVersion":                 "K8S_VERSION",
-	"k8sPreviousVersion":         "K8S_PREVIOUS_VERSION",
 	"provisionNodes":             "PROVISION_NODES",
 	"importNodes":                "IMPORT_NODES",
 	"rancherForcePasswordChange": "RANCHER_FORCE_PASSWORD_CHANGE",
@@ -101,14 +99,12 @@ func TestMain(m *testing.M) {
 	flag.StringVar(&flags.Charts.Args, "chartsArgs", "", "rancher helm additional args, comma separated")
 	flag.StringVar(&kdmSource, "kdmSource", "", "KDM data.json https URL or kontainer-driver-metadata PR URL")
 	flag.StringVar(&version, "k8sVersion", "", "optional; must equal INSTALL_VERSION, the version Rancher is deployed on")
-	flag.StringVar(&previousVersion, "k8sPreviousVersion", "",
-		"released version the imported cluster starts on, when versions is a single version")
 	flag.StringVar(&versionList, "versions", "",
-		"comma-separated versions the provision and import workflows run on, one per minor; default INSTALL_VERSION")
+		"required: comma-separated versions the provision and import workflows run on, one per minor, incl. INSTALL_VERSION")
 	flag.StringVar(&previousList, "k8sPreviousVersions", "",
-		"comma-separated released versions the imported clusters start on, one per entry of versions")
+		"comma-separated released versions the imported clusters start on, one per entry of versions (runImport=true)")
 	flag.StringVar(&qaseRunList, "qaseRunIds", "",
-		"comma-separated Qase run numbers, one per entry of versions; default QASE_RUN_ID for a single version")
+		"comma-separated Qase run numbers, one per entry of versions; empty means no Qase reporting")
 	flag.StringVar(&provisionNodes, "provisionNodes", rancher.DefaultCustomLayout,
 		"custom cluster nodes as roles:count groups, roles joined by + (etcd, controlplane|cp, worker)")
 	flag.StringVar(&importNodes, "importNodes", rancher.DefaultImportLayout,
@@ -153,7 +149,7 @@ func TestMain(m *testing.M) {
 	}
 
 	if day1Targets, qaseRuns, err = testcase.ParseTargets(versionList, previousList, qaseRunList, version,
-		previousVersion, runImport); err != nil {
+		runImport); err != nil {
 		resources.LogLevel("error", "%v\n", err)
 		os.Exit(1)
 	}
@@ -292,7 +288,7 @@ func validateDay1(cfg *testcase.RancherDay1Config) {
 		}
 		// Only the import+upgrade workflow starts a cluster on the previous release.
 		if t.PreviousVersion == "" {
-			resources.LogLevel("error", "a previous release (k8sPreviousVersion[s]) is required for %s when runImport=true\n",
+			resources.LogLevel("error", "a previous release (k8sPreviousVersions) is required for %s when runImport=true\n",
 				t.Version)
 			os.Exit(1)
 		}
@@ -419,16 +415,10 @@ func reportedCases() qase.CaseSpecs {
 	return cases
 }
 
-// hostTarget is the entry of day1Targets on the version Rancher is deployed on (else the first): its Qase
-// run also gets the one-time cases (install, KDM, reboot), so they are reported once.
+// hostTarget is the entry of day1Targets on the version Rancher is deployed on (ParseTargets requires it):
+// its Qase run also gets the one-time cases (install, KDM, reboot), so they are reported once.
 func hostTarget() int {
-	for i, t := range day1Targets {
-		if t.Version == version {
-			return i
-		}
-	}
-
-	return 0
+	return slices.IndexFunc(day1Targets, func(t testcase.Target) bool { return t.Version == version })
 }
 
 // runCases is what version i's Qase run receives: its per-version cases, plus the one-time ones on the host's run.
@@ -438,20 +428,12 @@ func runCases(i int) qase.CaseSpecs {
 		i == hostTarget())
 }
 
-// validateQaseRuns checks, before any infrastructure, that every version has a Qase run and each run
-// contains the cases its results go to.
+// validateQaseRuns checks, before any infrastructure, that each run in QASE_RUN_IDS exists and contains the
+// cases its version's results go to. QASE_RUN_IDS alone turns reporting on; REPORT_TO_QASE isn't read.
 func validateQaseRuns() {
-	if !strings.EqualFold(os.Getenv("REPORT_TO_QASE"), "true") {
-		return
-	}
 	if len(qaseRuns) == 0 {
-		if len(day1Targets) > 1 {
-			resources.LogLevel("error", "REPORT_TO_QASE=true with %d versions needs QASE_RUN_IDS, one run per version\n",
-				len(day1Targets))
-			os.Exit(1)
-		}
-
-		return // single version: QASE_RUN_ID, as before
+		resources.LogLevel("info", "Qase reporting is off: QASE_RUN_IDS is empty")
+		return
 	}
 	client, qerr := qase.AddQase()
 	if qerr != nil {
@@ -482,7 +464,7 @@ func validateQaseRuns() {
 
 func logTargets() {
 	for i, t := range day1Targets {
-		run := "QASE_RUN_ID"
+		run := "no Qase run"
 		if len(qaseRuns) > 0 {
 			run = "Qase run " + strconv.FormatInt(qaseRuns[i], 10)
 		}
@@ -491,13 +473,11 @@ func logTargets() {
 	}
 }
 
-// releaseVersions lists the host version and every version under test for release_checks.sh.
+// releaseVersions lists every version under test (the host's among them) for release_checks.sh.
 func releaseVersions() string {
-	list := []string{version}
-	for _, t := range day1Targets {
-		if !slices.Contains(list, t.Version) {
-			list = append(list, t.Version)
-		}
+	list := make([]string, len(day1Targets))
+	for i, t := range day1Targets {
+		list[i] = t.Version
 	}
 
 	return strings.Join(list, ",")
@@ -505,17 +485,14 @@ func releaseVersions() string {
 
 // One suite covers several Qase cases, so results go per case instead of to QASE_TEST_CASE_ID.
 var _ = ReportAfterSuite("Rancher Day-1 Operations Test Suite", func(report Report) {
-	if !strings.EqualFold(os.Getenv("REPORT_TO_QASE"), "true") {
-		resources.LogLevel("info", "Qase reporting is not enabled")
+	if len(qaseRuns) == 0 {
+		resources.LogLevel("info", "Qase reporting is off: QASE_RUN_IDS is empty")
 		return
 	}
 	client, qerr := qase.AddQase()
 	if qerr != nil {
 		resources.LogLevel("error", "report rancherday1 results to Qase: %v", qerr)
 		return
-	}
-	if len(qaseRuns) == 0 {
-		qerr = client.SpecReportCaseResults(client.Ctx, cluster, &report, runCases(0), reportSummary)
 	}
 	for i, runID := range qaseRuns {
 		qerr = errors.Join(qerr, client.SpecReportCaseResultsToRun(client.Ctx, cluster, &report, runCases(i), runID,

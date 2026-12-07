@@ -155,7 +155,7 @@ chartsArgs rancherImage=<image or url>,extraEnv[0].name=CATTLE_AGENT_IMAGE,extra
 3. screenshots the create-cluster **Kubernetes Version** dropdown, which must list `INSTALL_VERSION`; on rke2 it also screenshots the **Container Network** dropdown, which must list the provision CNI;
 4. provisions a custom cluster on `INSTALL_VERSION` with the `provisionNodes` layout;
 5. takes an etcd snapshot of it, deletes a marker ConfigMap, restores the snapshot and checks the marker is back;
-6. installs `K8S_PREVIOUS_VERSION` (a released, older version) as a standalone cluster with the `importNodes` layout and imports it;
+6. installs the version's `K8S_PREVIOUS_VERSIONS` entry (a released, older version) as a standalone cluster with the `importNodes` layout and imports it;
 7. screenshots the imported cluster's edit dropdown, which must list `INSTALL_VERSION`, then upgrades it to `INSTALL_VERSION` through Rancher's imported-cluster version management.
 
 `K8S_VERSION` / `-k8sVersion` is optional. It defaults to `INSTALL_VERSION`, and the suite rejects any other value. The dashboard hides older patches of a minor version, so the create dropdown is only expected to list one patch per minor.
@@ -171,8 +171,8 @@ K8S_PREVIOUS_VERSIONS=v1.37.2+k3s1,v1.36.6+k3s1,v1.35.10+k3s1   # import startin
 QASE_RUN_IDS=1168,1167,1166                                       # one Qase run per version, by position
 ```
 
-- Empty lists keep the single-version behaviour: `VERSIONS` defaults to `INSTALL_VERSION`, the previous release to `K8S_PREVIOUS_VERSION` and the run to `QASE_RUN_ID`. With one version the clusters keep their names, `day1-custom` and `day1-import`; with several they are named by minor, e.g. `day1-custom-1-36`.
-- Every list entry is checked before any infrastructure: lengths match, one version per minor, every version and previous release is in the KDM data, each previous release is older than its version, and the release-artifact checks run for all versions. With `REPORT_TO_QASE=true` and several versions, `QASE_RUN_IDS` is required and each run must contain the cases it receives.
+- `VERSIONS` is required and must include `INSTALL_VERSION`, so a bumped `INSTALL_VERSION` can't leave the downstream clusters on an old RC. A single version is a one-entry list (`VERSIONS=v1.37.3+k3s1`, `K8S_PREVIOUS_VERSIONS=v1.37.2+k3s1`). These replace `K8S_PREVIOUS_VERSION`/`-k8sPreviousVersion`, which the suite no longer reads; rename it in a local `config/.env`. With one version the clusters keep their names, `day1-custom` and `day1-import`; with several they are named by minor, e.g. `day1-custom-1-36`.
+- Every list entry is checked before any infrastructure: lengths match, one version per minor, every version and previous release is in the KDM data, each previous release is older than its version, and the release-artifact checks run for all versions. `QASE_RUN_IDS` turns Qase reporting on (empty: off; `REPORT_TO_QASE` and `QASE_RUN_ID` are not read by this suite); each run must contain the cases it receives.
 - Each step has one spec per version, e.g. `Provisions a custom cluster for v1.36.7+k3s1`. The first version's spec starts the step for every version (EC2 nodes are created, registered and installed in parallel), and the later specs wait for their own cluster, so the versions progress side by side in Rancher. A version that fails to start fails only its own specs.
 - Qase: each version's per-version cases go to its own run; the one-time cases (install and reboot, KDM) go to the run of the version that equals `INSTALL_VERSION` (else the first).
 - Every version gets the full `provisionNodes` and `importNodes` layouts, so the node count multiplies (defaults: 10 nodes per version, plus the host). Raise `TIMEOUT` for three versions (about 1h10m–1h30m of day-1 work after the deployment).
@@ -206,15 +206,15 @@ To import a hardened standalone cluster into Rancher on a hardened rke2 host, pa
 ```
 On a node whose flags set `profile: cis`, the suite first creates the `etcd` user and writes the CIS sysctls to `/etc/sysctl.d/60-rke2-cis.conf`, like the qa-infra playbook. The flags may not set `server`, `token`, or `cluster-init`, which the suite writes itself. They may not set `cni` when `-importCni` is given. These conflicts are rejected before any infrastructure is created.
 
-Both CNIs must be among the KDM `serverArgs.cni` options for their version (`INSTALL_VERSION` or `K8S_PREVIOUS_VERSION`); this is also checked before any infrastructure is created. Once a cluster is ready, the suite checks that its `kube-system` HelmCharts deploy exactly that CNI (`rke2-<name>` per name, e.g. `rke2-multus` and `rke2-canal`). It checks the custom cluster after provisioning, and the imported cluster after the import and again after the Rancher upgrade.
+Both CNIs must be among the KDM `serverArgs.cni` options for their version (the `VERSIONS` entry or its `K8S_PREVIOUS_VERSIONS` entry); this is also checked before any infrastructure is created. Once a cluster is ready, the suite checks that its `kube-system` HelmCharts deploy exactly that CNI (`rke2-<name>` per name, e.g. `rke2-multus` and `rke2-canal`). It checks the custom cluster after provisioning, and the imported cluster after the import and again after the Rancher upgrade.
 
 Once each downstream cluster is up, the suite logs the `/etc/rancher/<product>/config.yaml` and `config.yaml.d/*.yaml` of every node it created, at debug level (`LOG_LEVEL=debug`). Values of keys containing `token`, `secret`, `password`, `access-key`, or `datastore-endpoint` are shown as `<redacted>`.
 
 Steps run with `ContinueOnFailure`: the import and its upgrade still run when a custom-cluster step fails, and steps whose prerequisite failed are skipped.
 
 - `kdmSource` takes a raw data.json `https` URL or a `rancher/kontainer-driver-metadata` PR URL, which is pinned to the PR head commit. A PR must target the KDM branch of the Rancher chart's line (`chartsVersion` 2.16.x needs `dev-v2.16` or `release-v2.16`); this is checked before any infrastructure is created. A raw URL skips that check, and its spec is skipped.
-- `K8S_PREVIOUS_VERSION` must be older than `INSTALL_VERSION` (major.minor.patch), so the imported cluster's upgrade is never a downgrade.
-- `INSTALL_VERSION` and `K8S_PREVIOUS_VERSION` must both be listed in that data.json for the product. This is checked before any infrastructure is created.
+- Each `K8S_PREVIOUS_VERSIONS` entry must be older than its `VERSIONS` entry (major.minor.patch), so the imported cluster's upgrade is never a downgrade.
+- Every `VERSIONS` and `K8S_PREVIOUS_VERSIONS` entry must be listed in that data.json for the product. This is checked before any infrastructure is created.
 - Downstream nodes are extra EC2 instances (10 with the default layouts) that use the cluster's AMI, instance type, subnet, security group and SSH key. Each ID is written to the qainfra run's `extra-instances.txt` as soon as it's created. With `-destroy true`, cleanup happens in two places:
   - the suite's AfterSuite terminates them in parallel and waits until each is gone, before the infrastructure is destroyed;
   - the run's `destroy.sh` terminates whatever is still listed in `extra-instances.txt` before `tofu destroy`. The Jenkinsfile's `finally` step always runs `destroy.sh`, so this covers aborted builds, killed or timed-out test processes, and crashed containers.
@@ -242,7 +242,7 @@ Artifacts are written to `artifacts/rancherday1/`. Jenkins archives them as buil
 The job log also records every command the workflow runs and its output (tail): settings changes, cluster manifests, node registration, standalone installs, the import, the snapshot/restore/upgrade patches, and the marker ConfigMap checks. Registration and join tokens are always shown as `<token>`/`<join-token>`. Long waits log the observed state (ready flag, Rancher version, each node's version, snapshot/restore phase) whenever it changes. When Rancher marks a snapshot or restore `Failed`, the spec fails at once, because a new request is needed to retry. The failure message then quotes the custom nodes' `rancher-system-agent` errors from the last hour.
 - `screenshots/NN-FAILED-<spec>-page.png` and `NN-FAILED-<spec>-clusters.png`, per failed spec. The first is the page the browser was on; it explains UI failures, but for API-driven steps it's whatever an earlier UI step left open. The second is a fresh Cluster Management list showing every cluster's state and version at the time of the failure.
 
-Qase: with `REPORT_TO_QASE=true` and `QASE_RUN_ID`, the suite reports one result per case instead of one for `QASE_TEST_CASE_ID`. A case passes only when all of its specs pass. It fails when any of them fails, and it's `blocked` when none failed but some were skipped or never ran (a prerequisite failed). The mapping is `qaseCases` in `rancherday1_suite_test.go`:
+Qase: with `QASE_RUN_IDS` set, the suite reports one result per case into each version's run instead of one for `QASE_TEST_CASE_ID`. A case passes only when all of its specs pass. It fails when any of them fails, and it's `blocked` when none failed but some were skipped or never ran (a prerequisite failed). The mapping is `qaseCases` in `rancherday1_suite_test.go`:
 
 | Case | Specs |
 |---|---|
@@ -273,21 +273,20 @@ Every suite flag can also be set in `config/.env`; a flag given on the command l
 | `CERT_MANAGER_VERSION` | `-certManagerVersion` | cert-manager version |
 | `KDM_SOURCE` | `-kdmSource` | data.json URL or KDM PR |
 | `K8S_VERSION` | `-k8sVersion` | optional; defaults to, and must equal, `INSTALL_VERSION` |
-| `K8S_PREVIOUS_VERSION` | `-k8sPreviousVersion` | released version the imported cluster starts on (single version) |
-| `VERSIONS` | `-versions` | comma-separated versions the provision and import workflows run on, one per minor; default `INSTALL_VERSION` (see above) |
-| `K8S_PREVIOUS_VERSIONS` | `-k8sPreviousVersions` | comma-separated previous releases, one per entry of `VERSIONS`; required with several versions and `RUN_IMPORT=true` |
-| `QASE_RUN_IDS` | `-qaseRunIds` | comma-separated Qase run numbers, one per entry of `VERSIONS`; required with several versions and `REPORT_TO_QASE=true` |
+| `VERSIONS` | `-versions` | required: comma-separated versions the provision and import workflows run on, one per minor, including `INSTALL_VERSION` (see above) |
+| `K8S_PREVIOUS_VERSIONS` | `-k8sPreviousVersions` | comma-separated released versions the imported clusters start on, one per entry of `VERSIONS`; required with `RUN_IMPORT=true` |
+| `QASE_RUN_IDS` | `-qaseRunIds` | comma-separated Qase run numbers, one per entry of `VERSIONS`; empty means no Qase reporting |
 | `PROVISION_NODES`, `IMPORT_NODES` | `-provisionNodes`, `-importNodes` | node layouts |
 | `PROVISION_CNI`, `IMPORT_CNI` | `-provisionCni`, `-importCni` | rke2 downstream CNI; see defaults above |
 | `IMPORT_SERVER_FLAGS`, `IMPORT_WORKER_FLAGS`, `IMPORT_OPTIONAL_FILES` | `-importServerFlags` … | rke2 standalone `config.yaml` lines and files, e.g. CIS hardening |
 | `DESTROY` | `-destroy` | keep or tear down all infrastructure |
 | `RANCHER_FORCE_PASSWORD_CHANGE` | `-rancherForcePasswordChange` | default `true`; see below |
-| `RUN_PROVISION`, `RUN_IMPORT` | `-runProvision`, `-runImport` | default `true`; select the provision (create dropdown, custom cluster) and import+upgrade workflows. A deselected workflow's specs skip, and its inputs aren't required (`K8S_PREVIOUS_VERSION` is needed only with `RUN_IMPORT=true`) |
+| `RUN_PROVISION`, `RUN_IMPORT` | `-runProvision`, `-runImport` | default `true`; select the provision (create dropdown, custom cluster) and import+upgrade workflows. A deselected workflow's specs skip, and its inputs aren't required (`K8S_PREVIOUS_VERSIONS` is needed only with `RUN_IMPORT=true`) |
 | `RUN_SNAPSHOT` | `-runSnapshot` | default `true`; takes an etcd snapshot of the provisioned custom cluster and restores it (needs `RUN_PROVISION`). `false` skips only those two specs: the case set is reported on the specs that ran, so post-release case 216 covers KDM load, the create dropdown and provisioning, and RC case 176 (snapshot/restore only) isn't reported. The GA post-release jobs default it to `false` |
 | `RUN_REBOOT` | `-runReboot` | default `true`; runs last: waits until Rancher's charts are deployed with no `helm-operation` running for 3 minutes (a reboot mid-upgrade leaves a release `pending-upgrade`, which Rancher never retries), reboots every host cluster node, then checks the nodes, Rancher, its webhook and charts, and the custom and imported clusters come back. `false` skips the step; Qase install case 171 (rc) / 281 (postrelease) includes it, so that case is then not reported |
 | `RELEASE_CHECKS` | `-releaseChecks` | default `true`; runs [`scripts/release_checks.sh`](release-checks.md) `-v <INSTALL_VERSION>` before any infrastructure is created and stops the run if a build is missing (GitHub assets, Docker Hub images, and `rke2-runtime`, `system-agent-installer-*` and `*-upgrade` in the Prime registry). For rke2 hosts that install from RPMs (RHEL family, SLES 16, or `INSTALL_METHOD=rpm`), it also verifies the signed RPM repository the installer reads for `NODE_OS`/`ARCH` and the rke2 RPMs in it (`RPM_TARGETS`). `false` skips it |
 | `PRIME_RC_REGISTRY` | (env only) | optional `docker://<host>/<namespace>` override of the registry an RC is checked in. Empty (the JJB default) keeps `release_checks.sh`'s staging registry `docker://stgregistry.suse.com/rancher`; the Jenkinsfile forwards it only when set. A GA version (post-release) is checked in `registry.rancher.com` |
-| `QASE_CASE_SET` | `-qaseCaseSet` | `rc` (default) or `postrelease`; which Qase cases `REPORT_TO_QASE=true` reports |
+| `QASE_CASE_SET` | `-qaseCaseSet` | `rc` (default) or `postrelease`; which Qase cases are reported to `QASE_RUN_IDS` |
 
 With `DESTROY=false` the run leaves Rancher up for manual checks. It revokes its own API token, sets the admin account to "must change password", and writes `artifacts/rancherday1/rancher-access.txt` (mode 0600). That file holds the Rancher URL, the admin login and the kept downstream EC2 instance IDs; logs show only its path. Your first UI login with that password makes you choose a new one. Leave the chart's `bootstrapPassword` unset to get a random admin password.
 
@@ -308,7 +307,8 @@ CHARTS_REPO_URL=https://charts.optimus.rancher.io/server-charts/latest
 CHARTS_ARGS=bootstrapPassword=admin,rancherImage=stgregistry.suse.com/rancher/rancher
 CERT_MANAGER_VERSION=v1.21.3
 KDM_SOURCE=https://github.com/rancher/kontainer-driver-metadata/pull/2249
-K8S_PREVIOUS_VERSION=v1.35.10+rke2r1
+VERSIONS=v1.35.11-rc1+rke2r1
+K8S_PREVIOUS_VERSIONS=v1.35.10+rke2r1
 ```
 
 #### For executing in Jenkins or locally without docker
@@ -319,13 +319,14 @@ go test -timeout=240m -v -count=1 ./entrypoint/rancherday1/... \
 -chartsRepoName optimus \
 -chartsRepoUrl https://charts.optimus.rancher.io/server-charts/latest \
 -kdmSource https://github.com/rancher/kontainer-driver-metadata/pull/2248 \
--k8sPreviousVersion v1.37.2+k3s1 \
+-versions v1.37.3-rc1+k3s1 \
+-k8sPreviousVersions v1.37.2+k3s1 \
 -destroy true
 ```
 
 Sample map (charts repo `https://charts.optimus.rancher.io/server-charts/latest`). Each KDM PR carries the RCs of one product only:
 
-| Rancher (`chartsVersion`) | Product | `kdmSource` PR | `INSTALL_VERSION` (RC) | `k8sPreviousVersion` |
+| Rancher (`chartsVersion`) | Product | `kdmSource` PR | `INSTALL_VERSION` (RC) | `k8sPreviousVersions` |
 |---|---|---|---|---|
 | 2.16.0-7c25ce9-head | k3s | rancher/kontainer-driver-metadata#2248 | v1.37.3-rc1+k3s1 | v1.37.2+k3s1 |
 | 2.15.4-ce34ff1-head | k3s | rancher/kontainer-driver-metadata#2247 | v1.36.7-rc1+k3s1 | v1.36.6+k3s1 |

@@ -7,6 +7,7 @@ import (
 	"net"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -66,23 +67,21 @@ func ClusterSuffix(version string) string {
 }
 
 // ParseTargets builds the version matrix from the comma-separated VERSIONS, K8S_PREVIOUS_VERSIONS and
-// QASE_RUN_IDS, matched by position. Empty lists fall back to the single-version inputs (INSTALL_VERSION,
-// K8S_PREVIOUS_VERSION, QASE_RUN_ID), so one-version jobs keep working unchanged.
-func ParseTargets(versions, previous, runIDs, defaultVersion, defaultPrevious string,
+// QASE_RUN_IDS, matched by position. VERSIONS must hold hostVersion (INSTALL_VERSION), so the two inputs
+// can't drift apart; K8S_PREVIOUS_VERSIONS is needed with the import workflow; no run IDs means no Qase.
+func ParseTargets(versions, previous, runIDs, hostVersion string,
 	withImport bool,
 ) (targets []Target, qaseRuns []int64, err error) {
 	vs, ps, rs := splitList(versions), splitList(previous), splitList(runIDs)
 	if len(vs) == 0 {
-		vs = []string{defaultVersion}
+		return nil, nil, errors.New("VERSIONS needs at least one version, e.g. INSTALL_VERSION")
 	}
-	if withImport && len(ps) == 0 {
-		if len(vs) > 1 {
-			return nil, nil, errors.New("K8S_PREVIOUS_VERSIONS needs one previous release per entry of VERSIONS")
-		}
-		ps = []string{defaultPrevious}
+	if !slices.Contains(vs, hostVersion) {
+		return nil, nil, fmt.Errorf("INSTALL_VERSION %s must be one of VERSIONS (%s)", hostVersion, strings.Join(vs, ","))
 	}
 	if withImport && len(ps) != len(vs) {
-		return nil, nil, fmt.Errorf("K8S_PREVIOUS_VERSIONS has %d entries for %d VERSIONS", len(ps), len(vs))
+		return nil, nil, fmt.Errorf("K8S_PREVIOUS_VERSIONS has %d entries for %d VERSIONS; give one previous release "+
+			"per version when RUN_IMPORT=true", len(ps), len(vs))
 	}
 	if len(rs) > 0 && len(rs) != len(vs) {
 		return nil, nil, fmt.Errorf("QASE_RUN_IDS has %d entries for %d VERSIONS", len(rs), len(vs))

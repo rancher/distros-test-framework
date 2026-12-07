@@ -265,21 +265,15 @@ func TestHeldFor(t *testing.T) {
 }
 
 func TestParseTargets(t *testing.T) {
-	// Empty lists keep the single-version inputs, as one-version jobs pass them today.
-	got, runs, err := ParseTargets("", "", "", "v1.37.3+k3s1", "v1.37.2+k3s1", true)
+	// The JJB default: one version, the host's, with its previous release and no Qase run.
+	got, runs, err := ParseTargets("v1.37.3+k3s1", "v1.37.2+k3s1", "", "v1.37.3+k3s1", true)
 	if err != nil || len(runs) != 0 ||
 		!reflect.DeepEqual(got, []Target{{Version: "v1.37.3+k3s1", PreviousVersion: "v1.37.2+k3s1"}}) {
-		t.Fatalf("single version fallback = %v, %v, %v", got, runs, err)
-	}
-
-	// The JJB default: VERSIONS empty, K8S_PREVIOUS_VERSIONS with the one previous release, no K8S_PREVIOUS_VERSION.
-	got, _, err = ParseTargets("", "v1.37.2+k3s1", "", "v1.37.3+k3s1", "", true)
-	if err != nil || !reflect.DeepEqual(got, []Target{{Version: "v1.37.3+k3s1", PreviousVersion: "v1.37.2+k3s1"}}) {
-		t.Fatalf("one-entry K8S_PREVIOUS_VERSIONS for INSTALL_VERSION = %v, %v", got, err)
+		t.Fatalf("single version = %v, %v, %v", got, runs, err)
 	}
 
 	got, runs, err = ParseTargets(" v1.37.3+k3s1, v1.36.7+k3s1,v1.35.11+k3s1", "v1.37.2+k3s1,v1.36.6+k3s1,v1.35.10+k3s1",
-		"1168,1167,1166", "v1.37.3+k3s1", "", true)
+		"1168,1167,1166", "v1.37.3+k3s1", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,20 +283,22 @@ func TestParseTargets(t *testing.T) {
 	}
 
 	// Without the import workflow no previous release is needed or kept.
-	got, _, err = ParseTargets("v1.37.3+k3s1,v1.36.7+k3s1", "", "", "v1.37.3+k3s1", "v1.37.2+k3s1", false)
+	got, _, err = ParseTargets("v1.37.3+k3s1,v1.36.7+k3s1", "", "", "v1.37.3+k3s1", false)
 	if err != nil || got[0].PreviousVersion != "" || got[1].PreviousVersion != "" {
 		t.Errorf("no import: %v, %v", got, err)
 	}
 
 	for name, c := range map[string][3]string{
-		"previous missing for several": {"v1.37.3+k3s1,v1.36.7+k3s1", "", ""},
-		"previous count":               {"v1.37.3+k3s1,v1.36.7+k3s1", "v1.37.2+k3s1", ""},
-		"run count":                    {"v1.37.3+k3s1,v1.36.7+k3s1", "v1.37.2+k3s1,v1.36.6+k3s1", "1168"},
-		"two of one minor":             {"v1.37.3+k3s1,v1.37.2+k3s1", "v1.37.1+k3s1,v1.37.0+k3s1", ""},
-		"not a version":                {"1.37.3", "v1.37.2+k3s1", ""},
-		"bad run":                      {"v1.37.3+k3s1", "v1.37.2+k3s1", "run-1168"},
+		"no versions":               {"", "v1.37.2+k3s1", ""},
+		"host not in versions":      {"v1.37.3-rc1+k3s1", "v1.37.2+k3s1", ""}, // INSTALL_VERSION bumped, VERSIONS not
+		"previous missing":          {"v1.37.3+k3s1", "", ""},
+		"previous count":            {"v1.37.3+k3s1,v1.36.7+k3s1", "v1.37.2+k3s1", ""},
+		"run count":                 {"v1.37.3+k3s1,v1.36.7+k3s1", "v1.37.2+k3s1,v1.36.6+k3s1", "1168"},
+		"two of one minor":          {"v1.37.3+k3s1,v1.37.2+k3s1", "v1.37.1+k3s1,v1.37.0+k3s1", ""},
+		"not a version (with host)": {"v1.37.3+k3s1,1.36.7", "v1.37.2+k3s1,v1.36.6+k3s1", ""},
+		"bad run":                   {"v1.37.3+k3s1", "v1.37.2+k3s1", "run-1168"},
 	} {
-		if _, _, err := ParseTargets(c[0], c[1], c[2], "v1.37.3+k3s1", "", true); err == nil {
+		if _, _, err := ParseTargets(c[0], c[1], c[2], "v1.37.3+k3s1", true); err == nil {
 			t.Errorf("%s: accepted %q / %q / %q", name, c[0], c[1], c[2])
 		}
 	}
