@@ -17,22 +17,50 @@ func RenderCommitReports(reports []CommitReport) string {
 	return b.String()
 }
 
-// CommitSummary is one line per RC for the terminal.
+// gapIndent lines a gap up under its change's title in the terminal.
+const gapIndent = "             "
+
+// CommitSummary is one RC for the terminal: the counts, each change without an issue in To Test or Done
+// with one gap per line, then the release cycle's open issues not in To Test.
 func CommitSummary(r *CommitReport) string {
 	if r.Err != "" {
 		return fmt.Sprintf("%s: the check failed: %s", r.RC, r.Err)
 	}
 
+	repo := productRepo[r.Product]
 	gaps, ok, ci := splitChanges(r.Changes)
-	pending := 0
-	for _, i := range r.OpenIssues {
-		if i.Status != "To Test" {
-			pending++
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s (since %s)\n  %d changes: %d need an issue in To Test or Done, %d validated, %d CI/test only\n",
+		r.RC, r.GA, len(r.Changes), len(gaps), len(ok), len(ci))
+	if len(gaps) > 0 {
+		b.WriteString("\n  Need an issue in To Test or Done:\n")
+	}
+	for _, c := range gaps {
+		fmt.Fprintf(&b, "    %-8s %s\n", changeName(&c), c.Title)
+		for _, g := range gapList(&c, func(i IssueState) string { return issueName(repo, i) }, pullName) {
+			b.WriteString(gapIndent + g + "\n")
 		}
 	}
 
-	return fmt.Sprintf("%s since %s: %d changes, %d need attention, %d validated, %d CI/test only; "+
-		"%s: %d open not in To Test", r.RC, r.GA, len(r.Changes), len(gaps), len(ok), len(ci), orNone(r.Milestone), pending)
+	writeOpenSummary(&b, repo, r)
+
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func writeOpenSummary(b *strings.Builder, repo string, r *CommitReport) {
+	if r.Milestone == "" {
+		b.WriteString("\n  No release cycle milestone found for this version.\n")
+		return
+	}
+
+	var lines []string
+	for _, i := range r.OpenIssues {
+		if i.Status != "To Test" {
+			lines = append(lines, fmt.Sprintf("    %-8s %-10s %s\n", issueName(repo, i), i.Status, i.Title))
+		}
+	}
+	fmt.Fprintf(b, "\n  %s, open issues not in To Test: %d\n%s", r.Milestone, len(lines), strings.Join(lines, ""))
 }
 
 func splitChanges(changes []Change) (gaps, ok, ci []Change) {
@@ -112,24 +140,32 @@ func writeFolded(b *strings.Builder, summary, repo string, changes []Change) {
 	b.WriteString("\n</details>\n\n")
 }
 
-// gapLinks names what is missing: no PR, no issue, each linked issue not yet validated, and each PR a
-// bundle carries that links no issue.
+// gapLinks are the change's gaps for the MD, with links.
 func gapLinks(repo string, c *Change) string {
+	issue := func(i IssueState) string { return issueLink(repo, i) }
+	pull := func(pr int) string { return fmt.Sprintf("[#%d](https://github.com/%s/pull/%d)", pr, repo, pr) }
+
+	return strings.Join(gapList(c, issue, pull), ", ")
+}
+
+// gapList names what is missing: no PR, no issue, each linked issue not yet validated, and each PR a
+// bundle carries that links no issue; issue and pull write the references.
+func gapList(c *Change, issue func(IssueState) string, pull func(int) string) []string {
 	if c.Number == 0 || (len(c.Issues) == 0 && len(c.Uncovered) == 0) {
-		return strings.Join(c.Gaps(), ", ")
+		return c.Gaps()
 	}
 
 	var gaps []string
 	for _, i := range c.Issues {
 		if !i.Validated() {
-			gaps = append(gaps, fmt.Sprintf("%s %s", issueLink(repo, i), i.Status))
+			gaps = append(gaps, issue(i)+" "+i.Status)
 		}
 	}
 	for _, pr := range c.Uncovered {
-		gaps = append(gaps, fmt.Sprintf("[#%d](https://github.com/%s/pull/%d) has no issue", pr, repo, pr))
+		gaps = append(gaps, pull(pr)+" has no issue")
 	}
 
-	return strings.Join(gaps, ", ")
+	return gaps
 }
 
 func changeLink(repo string, c *Change) string {
@@ -140,19 +176,32 @@ func changeLink(repo string, c *Change) string {
 	return fmt.Sprintf("[#%d](https://github.com/%s/pull/%d)", c.Number, repo, c.Number)
 }
 
-// issueLink names an issue of another repository with its repository.
-func issueLink(repo string, i IssueState) string {
-	if i.Repo == "" || i.Repo == repo {
-		return fmt.Sprintf("[#%d](https://github.com/%s/issues/%d)", i.Number, repo, i.Number)
+func changeName(c *Change) string {
+	if c.Number == 0 {
+		return c.Commit
 	}
 
-	return fmt.Sprintf("[%s#%d](https://github.com/%s/issues/%d)", i.Repo, i.Number, i.Repo, i.Number)
+	return pullName(c.Number)
 }
 
-func orNone(s string) string {
-	if s == "" {
-		return "no release cycle milestone"
+func pullName(pr int) string {
+	return fmt.Sprintf("#%d", pr)
+}
+
+// issueName is #N, with the repository for an issue of another one.
+func issueName(repo string, i IssueState) string {
+	if i.Repo == "" || i.Repo == repo {
+		return fmt.Sprintf("#%d", i.Number)
 	}
 
-	return s
+	return fmt.Sprintf("%s#%d", i.Repo, i.Number)
+}
+
+func issueLink(repo string, i IssueState) string {
+	issueRepo := i.Repo
+	if issueRepo == "" {
+		issueRepo = repo
+	}
+
+	return fmt.Sprintf("[%s](https://github.com/%s/issues/%d)", issueName(repo, i), issueRepo, i.Number)
 }

@@ -13,8 +13,8 @@ import (
 	"github.com/rancher/distros-test-framework/internal/pkg/releasebot"
 )
 
-// runCommitIssues runs the Qase K3SRKE2-177 check for the RC tags of -message: it prints one line per
-// RC and writes the MD under ~/releasebot/commit-issues. It reads GitHub only.
+// runCommitIssues runs the Qase K3SRKE2-177 check for the RC tags of -message: it prints each RC's gaps
+// and writes the MD under ~/releasebot/commit-issues. It reads GitHub only.
 func runCommitIssues(o *options) error {
 	if o.messageFile != "" {
 		raw, readErr := os.ReadFile(o.messageFile)
@@ -45,7 +45,7 @@ func runCommitIssues(o *options) error {
 	return reportCommits(reports, checkErr, filepath.Join(home, "releasebot", "commit-issues"))
 }
 
-// reportCommits writes the MD and prints one line per RC, also when some RCs failed; their error comes last.
+// reportCommits writes the MD and prints every RC, also when some RCs failed; their error comes last.
 func reportCommits(reports []releasebot.CommitReport, checkErr error, dir string) error {
 	path, writeErr := writeCommitMD(dir, releasebot.RenderCommitReports(reports))
 	if writeErr != nil {
@@ -53,7 +53,7 @@ func reportCommits(reports []releasebot.CommitReport, checkErr error, dir string
 	}
 
 	for i := range reports {
-		fmt.Println(releasebot.CommitSummary(&reports[i]))
+		fmt.Printf("%s\n\n", releasebot.CommitSummary(&reports[i]))
 	}
 	fmt.Println("report:", path)
 

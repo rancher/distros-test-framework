@@ -853,8 +853,10 @@ token the bump mode uses).
 - An RC whose check fails (GitHub unreachable, say) shows its error in the report; the other RCs are
   still checked, the report is written and printed, and the command then exits with an error.
 
-It prints one line per RC and writes the MD to `~/releasebot/commit-issues/<UTC time>.md`: per RC the
-changes that need attention with links, the release cycle's open issues, then the rest folded. A bundle
+It prints, per RC, the counts, each change that needs an issue in To Test or Done with one gap per line,
+and the release cycle's open issues not in To Test. It takes a few minutes (one GitHub call at a time)
+and prints nothing until it is done. The MD at `~/releasebot/commit-issues/<UTC time>.md` has the same
+with links, then the rest folded. A bundle
 lists what its description names: a fix the description lists but the diff left out (k3s#14904 in the
 2026-11 bundles) still shows as carried, so the check does not replace reading the bundle.
 
