@@ -158,7 +158,24 @@ chartsArgs rancherImage=<image or url>,extraEnv[0].name=CATTLE_AGENT_IMAGE,extra
 6. installs `K8S_PREVIOUS_VERSION` (a released, older version) as a standalone cluster with the `importNodes` layout and imports it;
 7. screenshots the imported cluster's edit dropdown, which must list `INSTALL_VERSION`, then upgrades it to `INSTALL_VERSION` through Rancher's imported-cluster version management.
 
-`K8S_VERSION` / `-k8sVersion` is optional. It defaults to `INSTALL_VERSION`, and the suite rejects any other value, so the host, custom and upgraded clusters always run the same RC. The dashboard hides older patches of a minor version, so the create dropdown is only expected to list `INSTALL_VERSION`.
+`K8S_VERSION` / `-k8sVersion` is optional. It defaults to `INSTALL_VERSION`, and the suite rejects any other value. The dashboard hides older patches of a minor version, so the create dropdown is only expected to list one patch per minor.
+
+#### Several versions in one run
+
+Rancher is deployed once, on `INSTALL_VERSION`. Steps 3–7 (dropdowns, provision, snapshot/restore, import, upgrade) can run on several versions of the product, typically one per Kubernetes branch the Rancher line supports (for 2.16: 1.37, 1.36 and 1.35):
+
+```
+INSTALL_VERSION=v1.37.3+k3s1
+VERSIONS=v1.37.3+k3s1,v1.36.7+k3s1,v1.35.11+k3s1
+K8S_PREVIOUS_VERSIONS=v1.37.2+k3s1,v1.36.6+k3s1,v1.35.10+k3s1   # import starting points, by position
+QASE_RUN_IDS=1168,1167,1166                                       # one Qase run per version, by position
+```
+
+- Empty lists keep the single-version behaviour: `VERSIONS` defaults to `INSTALL_VERSION`, the previous release to `K8S_PREVIOUS_VERSION` and the run to `QASE_RUN_ID`. With one version the clusters keep their names, `day1-custom` and `day1-import`; with several they are named by minor, e.g. `day1-custom-1-36`.
+- Every list entry is checked before any infrastructure: lengths match, one version per minor, every version and previous release is in the KDM data, each previous release is older than its version, and the release-artifact checks run for all versions. With `REPORT_TO_QASE=true` and several versions, `QASE_RUN_IDS` is required and each run must contain the cases it receives.
+- Each step has one spec per version, e.g. `Provisions a custom cluster for v1.36.7+k3s1`. The first version's spec starts the step for every version (EC2 nodes are created, registered and installed in parallel), and the later specs wait for their own cluster, so the versions progress side by side in Rancher. A version that fails to start fails only its own specs.
+- Qase: each version's per-version cases go to its own run; the one-time cases (install and reboot, KDM) go to the run of the version that equals `INSTALL_VERSION` (else the first).
+- Every version gets the full `provisionNodes` and `importNodes` layouts, so the node count multiplies (defaults: 10 nodes per version, plus the host). Raise `TIMEOUT` for three versions (about 1h10m–1h30m of day-1 work after the deployment).
 
 Node layouts are comma-separated `roles:count` groups. Roles are `etcd`, `controlplane` (or `cp`) and `worker`, joined with `+`. A layout holds at most 10 nodes.
 
@@ -256,7 +273,10 @@ Every suite flag can also be set in `config/.env`; a flag given on the command l
 | `CERT_MANAGER_VERSION` | `-certManagerVersion` | cert-manager version |
 | `KDM_SOURCE` | `-kdmSource` | data.json URL or KDM PR |
 | `K8S_VERSION` | `-k8sVersion` | optional; defaults to, and must equal, `INSTALL_VERSION` |
-| `K8S_PREVIOUS_VERSION` | `-k8sPreviousVersion` | released version the imported cluster starts on |
+| `K8S_PREVIOUS_VERSION` | `-k8sPreviousVersion` | released version the imported cluster starts on (single version) |
+| `VERSIONS` | `-versions` | comma-separated versions the provision and import workflows run on, one per minor; default `INSTALL_VERSION` (see above) |
+| `K8S_PREVIOUS_VERSIONS` | `-k8sPreviousVersions` | comma-separated previous releases, one per entry of `VERSIONS`; required with several versions and `RUN_IMPORT=true` |
+| `QASE_RUN_IDS` | `-qaseRunIds` | comma-separated Qase run numbers, one per entry of `VERSIONS`; required with several versions and `REPORT_TO_QASE=true` |
 | `PROVISION_NODES`, `IMPORT_NODES` | `-provisionNodes`, `-importNodes` | node layouts |
 | `PROVISION_CNI`, `IMPORT_CNI` | `-provisionCni`, `-importCni` | rke2 downstream CNI; see defaults above |
 | `IMPORT_SERVER_FLAGS`, `IMPORT_WORKER_FLAGS`, `IMPORT_OPTIONAL_FILES` | `-importServerFlags` … | rke2 standalone `config.yaml` lines and files, e.g. CIS hardening |

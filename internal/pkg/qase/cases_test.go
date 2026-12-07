@@ -67,3 +67,27 @@ func TestCaseSpecsWithout(t *testing.T) {
 		t.Fatal("Without must keep every case when nothing is dropped and leave the original alone")
 	}
 }
+
+func TestCaseSpecsForTarget(t *testing.T) {
+	cases := CaseSpecs{
+		171: {"deploy", "reboot"},
+		195: {"kdm"},
+		169: {"dropdown", "provision"},
+		216: {"kdm", "dropdown", "provision"},
+	}
+	perTarget := map[string]bool{"dropdown": true, "provision": true}
+	rename := func(s string) string { return s + " for v1.36.7+k3s1" }
+
+	host := cases.ForTarget(perTarget, rename, true)
+	if len(host) != 4 || !reflect.DeepEqual(host[171], []string{"deploy", "reboot"}) ||
+		!reflect.DeepEqual(host[216], []string{"kdm", "dropdown for v1.36.7+k3s1", "provision for v1.36.7+k3s1"}) {
+		t.Fatalf("host run = %v", host)
+	}
+	other := cases.ForTarget(perTarget, rename, false)
+	if _, shared := other[171]; shared || len(other) != 2 || other[169][1] != "provision for v1.36.7+k3s1" {
+		t.Fatalf("a non-host run gets only the per-version cases, got %v", other)
+	}
+	if cases[169][0] != "dropdown" {
+		t.Fatal("ForTarget must leave the original alone")
+	}
+}

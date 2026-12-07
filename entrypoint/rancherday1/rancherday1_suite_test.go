@@ -2,9 +2,13 @@ package rancherday1
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +52,13 @@ var (
 	runSnapshot     bool
 	releaseChecks   bool
 	qaseCaseSet     string
+	versionList     string
+	previousList    string
+	qaseRunList     string
+	// day1Targets are the versions the provision and import workflows run on; the specs are built per entry.
+	day1Targets []testcase.Target
+	// qaseRuns lines up with day1Targets: version i's results go to run qaseRuns[i]. Empty: QASE_RUN_ID.
+	qaseRuns []int64
 )
 
 // envFlags maps suite flags to config/.env variables used when the flag is not on the command line.
@@ -70,6 +81,9 @@ var envFlags = map[string]string{
 	"runReboot":                  "RUN_REBOOT",
 	"runSnapshot":                "RUN_SNAPSHOT",
 	"releaseChecks":              "RELEASE_CHECKS",
+	"versions":                   "VERSIONS",
+	"k8sPreviousVersions":        "K8S_PREVIOUS_VERSIONS",
+	"qaseRunIds":                 "QASE_RUN_IDS",
 	"qaseCaseSet":                "QASE_CASE_SET",
 	"importCni":                  "IMPORT_CNI",
 	"importServerFlags":          "IMPORT_SERVER_FLAGS",
@@ -86,9 +100,15 @@ func TestMain(m *testing.M) {
 	flag.StringVar(&flags.Charts.RepoUrl, "chartsRepoUrl", "", "rancher helm chart repo url")
 	flag.StringVar(&flags.Charts.Args, "chartsArgs", "", "rancher helm additional args, comma separated")
 	flag.StringVar(&kdmSource, "kdmSource", "", "KDM data.json https URL or kontainer-driver-metadata PR URL")
-	flag.StringVar(&version, "k8sVersion", "",
-		"optional; must equal INSTALL_VERSION, the RC the host cluster, custom cluster and imported upgrade run")
-	flag.StringVar(&previousVersion, "k8sPreviousVersion", "", "released version the imported cluster starts on")
+	flag.StringVar(&version, "k8sVersion", "", "optional; must equal INSTALL_VERSION, the version Rancher is deployed on")
+	flag.StringVar(&previousVersion, "k8sPreviousVersion", "",
+		"released version the imported cluster starts on, when versions is a single version")
+	flag.StringVar(&versionList, "versions", "",
+		"comma-separated versions the provision and import workflows run on, one per minor; default INSTALL_VERSION")
+	flag.StringVar(&previousList, "k8sPreviousVersions", "",
+		"comma-separated released versions the imported clusters start on, one per entry of versions")
+	flag.StringVar(&qaseRunList, "qaseRunIds", "",
+		"comma-separated Qase run numbers, one per entry of versions; default QASE_RUN_ID for a single version")
 	flag.StringVar(&provisionNodes, "provisionNodes", rancher.DefaultCustomLayout,
 		"custom cluster nodes as roles:count groups, roles joined by + (etcd, controlplane|cp, worker)")
 	flag.StringVar(&importNodes, "importNodes", rancher.DefaultImportLayout,
@@ -132,10 +152,16 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
+	if day1Targets, qaseRuns, err = testcase.ParseTargets(versionList, previousList, qaseRunList, version,
+		previousVersion, runImport); err != nil {
+		resources.LogLevel("error", "%v\n", err)
+		os.Exit(1)
+	}
+
 	// Check the layouts and data.json before paying for infrastructure.
 	day1Cfg := testcase.RancherDay1Config{
-		Product: cfg.Product, Version: version,
-		PreviousVersion: previousVersion, ResourceName: cfg.ResourceName, ForcePasswordChange: forceReset,
+		Product: cfg.Product, Version: version, Targets: day1Targets,
+		ResourceName: cfg.ResourceName, ForcePasswordChange: forceReset,
 		RunProvision: runProvision, RunImport: runImport, RunReboot: runReboot, RunSnapshot: runSnapshot,
 	}
 	if _, ok := qaseCaseSets[qaseCaseSet]; !ok {
@@ -147,8 +173,11 @@ func TestMain(m *testing.M) {
 	day1Cfg.ProvisionNodes, day1Cfg.ImportNodes = parseLayouts()
 	validateNodeOptions(&day1Cfg)
 	validateDay1(&day1Cfg)
+	day1Targets = day1Cfg.Targets
+	logTargets()
+	validateQaseRuns()
 	entrypoint.ValidateRancherDeploy(cfg, flags)
-	checkReleaseArtifacts(version)
+	checkReleaseArtifacts(releaseVersions())
 	cluster, infraConfig = entrypoint.SetupClusterInfra(cfg)
 	day1 = testcase.NewRancherDay1(cluster, &day1Cfg)
 	os.Exit(m.Run())
@@ -167,8 +196,8 @@ func TestRancherDay1Suite(t *testing.T) {
 	RunSpecs(t, "Rancher Day-1 Operations Test Suite", suiteConfig, reporterConfig)
 }
 
-// checkReleaseArtifacts fails the run before provisioning when a build of the version is not published,
-// e.g. an rke2-upgrade image missing from the staging registry, which would only fail the upgrade spec.
+// checkReleaseArtifacts fails the run before provisioning when a build of a version (comma-separated) is
+// not published, e.g. an rke2-upgrade image missing from the staging registry.
 func checkReleaseArtifacts(version string) {
 	if !releaseChecks {
 		resources.LogLevel("info", "Release artifact checks skipped (releaseChecks=false)")
@@ -224,7 +253,6 @@ func validateNodeOptions(cfg *testcase.RancherDay1Config) {
 			fail("%s: %v", name, verr)
 		}
 	}
-	cfg.ProvisionCNI, cfg.ImportCNI = provisionCNI, importCNI
 
 	var perr error
 	if cfg.ImportServerFlags, perr = rancher.ParseFlags(importServer); perr != nil {
@@ -256,14 +284,19 @@ func validateDay1(cfg *testcase.RancherDay1Config) {
 		resources.LogLevel("error", "kdmSource and INSTALL_VERSION are required\n")
 		os.Exit(1)
 	}
-	versions := []string{version}
-	if cfg.RunImport {
+	var versions []string
+	for _, t := range cfg.Targets {
+		versions = append(versions, t.Version)
+		if !cfg.RunImport {
+			continue
+		}
 		// Only the import+upgrade workflow starts a cluster on the previous release.
-		if previousVersion == "" {
-			resources.LogLevel("error", "k8sPreviousVersion is required when runImport=true\n")
+		if t.PreviousVersion == "" {
+			resources.LogLevel("error", "a previous release (k8sPreviousVersion[s]) is required for %s when runImport=true\n",
+				t.Version)
 			os.Exit(1)
 		}
-		versions = append(versions, previousVersion)
+		versions = append(versions, t.PreviousVersion)
 	}
 	for _, v := range versions {
 		if verr := rancher.ValidateVersion(product, v); verr != nil {
@@ -271,11 +304,13 @@ func validateDay1(cfg *testcase.RancherDay1Config) {
 			os.Exit(1)
 		}
 	}
-	// The imported cluster is upgraded to the RC, so a newer or equal start would be a downgrade.
-	if cfg.RunImport && (strings.Contains(previousVersion, "-rc") || !rancher.OlderRelease(previousVersion, version)) {
-		resources.LogLevel("error", "k8sPreviousVersion %s must be a released version older than INSTALL_VERSION %s\n",
-			previousVersion, version)
-		os.Exit(1)
+	// Each imported cluster is upgraded to its version, so a newer or equal start would be a downgrade.
+	for _, t := range cfg.Targets {
+		if cfg.RunImport && (strings.Contains(t.PreviousVersion, "-rc") || !rancher.OlderRelease(t.PreviousVersion, t.Version)) {
+			resources.LogLevel("error", "previous release %s must be a released version older than %s\n",
+				t.PreviousVersion, t.Version)
+			os.Exit(1)
+		}
 	}
 
 	ctx := context.Background()
@@ -307,18 +342,21 @@ func validateDay1(cfg *testcase.RancherDay1Config) {
 	resources.LogLevel("info", "Using KDM data %s", dataURL)
 	cfg.DataURL = dataURL
 	if product == "rke2" {
-		resolveCNIs(cfg, rels[version], rels[previousVersion])
+		for i := range cfg.Targets {
+			t := &cfg.Targets[i]
+			resolveCNIs(cfg, t, rels[t.Version], rels[t.PreviousVersion])
+		}
 	}
 }
 
 // resolveCNIs picks the CNI each selected rke2 workflow's cluster must run. An empty provisionCni takes
 // KDM's default, which the dashboard preselects; the standalone cluster defaults to rke2's own, canal.
-func resolveCNIs(cfg *testcase.RancherDay1Config, current, previous rancher.Release) {
+func resolveCNIs(cfg *testcase.RancherDay1Config, t *testcase.Target, current, previous rancher.Release) {
 	var err error
 	if cfg.RunProvision {
-		cfg.ProvisionCNI, err = rancher.ResolveCNI(&current, provisionCNI, current.ServerArgs.CNI.Default)
+		t.ProvisionCNI, err = rancher.ResolveCNI(&current, provisionCNI, current.ServerArgs.CNI.Default)
 		if err != nil {
-			resources.LogLevel("error", "provisionCni: %v\n", err)
+			resources.LogLevel("error", "provisionCni for %s: %v\n", t.Version, err)
 			os.Exit(1)
 		}
 	}
@@ -327,13 +365,13 @@ func resolveCNIs(cfg *testcase.RancherDay1Config, current, previous rancher.Rele
 		if importChoice == "" {
 			importChoice = rancher.FlagsCNI(cfg.ImportServerFlags)
 		}
-		if cfg.ImportCNI, err = rancher.ResolveCNI(&previous, importChoice, "canal"); err != nil {
-			resources.LogLevel("error", "importCni: %v\n", err)
+		if t.ImportCNI, err = rancher.ResolveCNI(&previous, importChoice, "canal"); err != nil {
+			resources.LogLevel("error", "importCni for %s: %v\n", t.PreviousVersion, err)
 			os.Exit(1)
 		}
 	}
-	resources.LogLevel("debug", "Provision cluster cni %q (KDM default %q); standalone cluster cni %q",
-		cfg.ProvisionCNI, current.ServerArgs.CNI.Default, cfg.ImportCNI)
+	resources.LogLevel("debug", "%s: provision cluster cni %q (KDM default %q); standalone cluster cni %q",
+		t.Version, t.ProvisionCNI, current.ServerArgs.CNI.Default, t.ImportCNI)
 }
 
 // qaseCaseSets maps each Qase case to its specs, per job kind; a case passes only when all of them pass.
@@ -381,6 +419,90 @@ func reportedCases() qase.CaseSpecs {
 	return cases
 }
 
+// hostTarget is the entry of day1Targets on the version Rancher is deployed on (else the first): its Qase
+// run also gets the one-time cases (install, KDM, reboot), so they are reported once.
+func hostTarget() int {
+	for i, t := range day1Targets {
+		if t.Version == version {
+			return i
+		}
+	}
+
+	return 0
+}
+
+// runCases is what version i's Qase run receives: its per-version cases, plus the one-time ones on the host's run.
+func runCases(i int) qase.CaseSpecs {
+	v := day1Targets[i].Version
+	return reportedCases().ForTarget(perVersionSpecs, func(spec string) string { return forVersion(spec, v) },
+		i == hostTarget())
+}
+
+// validateQaseRuns checks, before any infrastructure, that every version has a Qase run and each run
+// contains the cases its results go to.
+func validateQaseRuns() {
+	if !strings.EqualFold(os.Getenv("REPORT_TO_QASE"), "true") {
+		return
+	}
+	if len(qaseRuns) == 0 {
+		if len(day1Targets) > 1 {
+			resources.LogLevel("error", "REPORT_TO_QASE=true with %d versions needs QASE_RUN_IDS, one run per version\n",
+				len(day1Targets))
+			os.Exit(1)
+		}
+
+		return // single version: QASE_RUN_ID, as before
+	}
+	client, qerr := qase.AddQase()
+	if qerr != nil {
+		resources.LogLevel("error", "connect to Qase to check QASE_RUN_IDS: %v\n", qerr)
+		os.Exit(1)
+	}
+	for i, runID := range qaseRuns {
+		have, rerr := client.RunCaseIDs(context.Background(), runID)
+		if rerr != nil {
+			resources.LogLevel("error", "QASE_RUN_IDS entry %d for %s: %v\n", runID, day1Targets[i].Version, rerr)
+			os.Exit(1)
+		}
+		var missing []string
+		for id := range runCases(i) {
+			if !slices.Contains(have, id) {
+				missing = append(missing, strconv.FormatInt(id, 10))
+			}
+		}
+		if len(missing) > 0 {
+			sort.Strings(missing)
+			resources.LogLevel("error", "Qase run %d (%s) lacks cases %s\n", runID, day1Targets[i].Version,
+				strings.Join(missing, ", "))
+			os.Exit(1)
+		}
+		resources.LogLevel("info", "Qase run %d receives %s results", runID, day1Targets[i].Version)
+	}
+}
+
+func logTargets() {
+	for i, t := range day1Targets {
+		run := "QASE_RUN_ID"
+		if len(qaseRuns) > 0 {
+			run = "Qase run " + strconv.FormatInt(qaseRuns[i], 10)
+		}
+		resources.LogLevel("info", "Version %d/%d: %s (import starts on %q; cni provision=%q import=%q); results to %s",
+			i+1, len(day1Targets), t.Version, t.PreviousVersion, t.ProvisionCNI, t.ImportCNI, run)
+	}
+}
+
+// releaseVersions lists the host version and every version under test for release_checks.sh.
+func releaseVersions() string {
+	list := []string{version}
+	for _, t := range day1Targets {
+		if !slices.Contains(list, t.Version) {
+			list = append(list, t.Version)
+		}
+	}
+
+	return strings.Join(list, ",")
+}
+
 // One suite covers several Qase cases, so results go per case instead of to QASE_TEST_CASE_ID.
 var _ = ReportAfterSuite("Rancher Day-1 Operations Test Suite", func(report Report) {
 	if !strings.EqualFold(os.Getenv("REPORT_TO_QASE"), "true") {
@@ -388,8 +510,16 @@ var _ = ReportAfterSuite("Rancher Day-1 Operations Test Suite", func(report Repo
 		return
 	}
 	client, qerr := qase.AddQase()
-	if qerr == nil {
-		qerr = client.SpecReportCaseResults(client.Ctx, cluster, &report, reportedCases(), reportSummary)
+	if qerr != nil {
+		resources.LogLevel("error", "report rancherday1 results to Qase: %v", qerr)
+		return
+	}
+	if len(qaseRuns) == 0 {
+		qerr = client.SpecReportCaseResults(client.Ctx, cluster, &report, runCases(0), reportSummary)
+	}
+	for i, runID := range qaseRuns {
+		qerr = errors.Join(qerr, client.SpecReportCaseResultsToRun(client.Ctx, cluster, &report, runCases(i), runID,
+			reportSummary))
 	}
 	if qerr != nil {
 		resources.LogLevel("error", "report rancherday1 results to Qase: %v", qerr)

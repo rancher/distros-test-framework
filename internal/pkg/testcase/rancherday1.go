@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"sort"
@@ -37,22 +36,20 @@ const (
 
 // RancherDay1Config is the validated input of the day-1 flow.
 type RancherDay1Config struct {
-	Product         string
-	Version         string // under test: custom cluster version and imported upgrade target
-	PreviousVersion string // released version the imported cluster starts on
-	DataURL         string
-	KDMSource       string // the KDM_SOURCE input: a PR or data.json URL
-	KDMBranch       string // the KDM PR's base branch, already checked against the Rancher line; "" for a URL
-	ResourceName    string
-	ProvisionNodes  [][]string // roles per custom cluster node, from rancher.ParseLayout
-	ImportNodes     [][]string // roles per imported cluster node; servers first
+	Product        string
+	Version        string   // INSTALL_VERSION: the host cluster Rancher is deployed on, once
+	Targets        []Target // versions the provision and import workflows run on, all at once
+	DataURL        string
+	KDMSource      string // the KDM_SOURCE input: a PR or data.json URL
+	KDMBranch      string // the KDM PR's base branch, already checked against the Rancher line; "" for a URL
+	ResourceName   string
+	ProvisionNodes [][]string // roles per custom cluster node, from rancher.ParseLayout
+	ImportNodes    [][]string // roles per imported cluster node; servers first
 	// RunProvision and RunImport select the provision and import+upgrade workflows; RunSnapshot adds the
 	// etcd snapshot/restore of the provisioned cluster.
 	RunProvision, RunImport, RunSnapshot bool
 	// RunReboot selects the host cluster reboot check.
-	RunReboot    bool
-	ProvisionCNI string // rke2 cni the custom cluster must run, resolved against KDM
-	ImportCNI    string // rke2 cni the standalone cluster must run, resolved against KDM
+	RunReboot bool
 	// ImportServerFlags and ImportWorkerFlags are extra config.yaml settings for the rke2 standalone nodes.
 	ImportServerFlags, ImportWorkerFlags map[string]any
 	ImportOptionalFiles                  []rancher.OptionalFile // fetched on standalone servers before rke2 starts
@@ -73,12 +70,12 @@ type RancherDay1 struct {
 	adminUser     string
 	adminPassword string
 
-	customID, customKubectlIP string
-	importID, importKubectlIP string
-	nodeIPs                   map[string]string // node name -> public IP, for debug collection
-	customReady               bool
-	snapshot, snapshotFile    string
-	debugRuns                 int
+	targets   []*day1Target
+	nodeIPs   map[string]string // node name -> public IP, for debug collection
+	debugRuns int
+
+	// The first spec of each step starts it for every version; later versions' specs only wait.
+	provisionOnce, snapshotOnce, restoreOnce, importOnce, upgradeOnce sync.Once
 }
 
 // NewRancherDay1 prepares the day-1 flow; versions must already be validated against data.json.
@@ -89,6 +86,7 @@ func NewRancherDay1(cluster *driver.Cluster, cfg *RancherDay1Config) *RancherDay
 		artifactsDir:      filepath.Join(resources.BasePath(), "artifacts", "rancherday1"),
 		baseURL:           "https://" + cluster.FQDN,
 		nodeIPs:           map[string]string{},
+		targets:           newTargets(cfg.Targets),
 	}
 }
 
@@ -225,14 +223,17 @@ func (r *RancherDay1) LoadKDM() {
 	// Rancher refreshes its channel server as soon as this setting changes.
 	setRancherSetting("rke-metadata-config", string(value))
 
-	var offered []string
+	var offered, want []string
+	for _, t := range r.targets {
+		want = append(want, t.Version)
+	}
 	Eventually(func(g Gomega) {
 		offered, err = r.api.ChannelReleases(context.Background(), r.Product)
 		g.Expect(err).NotTo(HaveOccurred())
-		g.Expect(offered).To(ContainElement(r.Version))
+		g.Expect(offered).To(ContainElements(want))
 	}, "10m", "15s").Should(Succeed(),
-		"rancher never offered %s from %s; check minChannelServerVersion/maxChannelServerVersion",
-		r.Version, r.DataURL)
+		"rancher never offered %v from %s; check minChannelServerVersion/maxChannelServerVersion",
+		want, r.DataURL)
 	resources.LogLevel("info", "Rancher offers %s versions: %v", r.Product, offered)
 }
 
@@ -242,260 +243,21 @@ func (r *RancherDay1) CheckKDMSource() {
 	if r.KDMBranch == "" {
 		Skip("KDM_SOURCE is a data.json URL, not a PR, so there is no target branch to check")
 	}
-	resources.LogLevel("info", "KDM PR %s targets %s, the branch this Rancher line reads; its data.json %s lists %s and %s",
-		r.KDMSource, r.KDMBranch, r.DataURL, r.Version, r.PreviousVersion)
-}
-
-// CheckCreateDropdown screenshots the create-cluster version dropdown and checks the version under test is listed;
-// on rke2 it does the same for the Container Network dropdown and the provision CNI.
-func (r *RancherDay1) CheckCreateDropdown() {
-	r.requireProvisionRun()
-	createPath := clusterListPath + "/create?type=custom#basic"
-	r.checkDropdown(createPath, provisionSelect, "create", r.Version)
-	if r.Product == "rke2" {
-		r.checkDropdown(createPath, cniSelect, "create-cni", r.ProvisionCNI)
-	}
-}
-
-// ProvisionCustom creates a custom cluster on the version under test and registers the ProvisionNodes layout.
-func (r *RancherDay1) ProvisionCustom() {
-	r.requireProvisionRun()
-	resources.LogLevel("debug", "Provision cluster cni %q", r.ProvisionCNI)
-	id := createRancherCluster(day1CustomCluster, r.Version, r.ProvisionCNI)
-	token := r.registrationToken(id, "node command",
-		func(t *rancher.RegistrationToken) string { return t.InsecureNodeCommand })
-
-	names := make([]string, len(r.ProvisionNodes))
-	for i, roles := range r.ProvisionNodes {
-		names[i] = fmt.Sprintf("day1-custom-%d-%s", i+1, strings.Join(roles, "-"))
-	}
-	ips, privateIPs := r.createNodes(names...)
-	for i, roles := range r.ProvisionNodes {
-		resources.LogLevel("info", "Custom %s node %s (%s): public IP %s, private IP %s",
-			day1CustomCluster, names[i], strings.Join(roles, "+"), ips[i], privateIPs[i])
-		register := token.InsecureNodeCommand + " --" + strings.Join(roles, " --")
-		out, err := onNodeStdin(ips[i], register, registerTimeout)
-		logCommand("Register "+names[i]+" on "+ips[i], token.Redact(register), token.Redact(out), redactErr(token, err))
-		Expect(err).NotTo(HaveOccurred(), "register %v node %s to %s; installer output so far:\n%s",
-			roles, ips[i], day1CustomCluster, tailLines(token.Redact(strings.TrimSpace(out)), 15))
-		// etcd-only and worker-only nodes run no apiserver, so check the cluster from a control-plane node.
-		if r.customKubectlIP == "" && rancher.CountRole([][]string{roles}, "controlplane") == 1 {
-			r.customKubectlIP = ips[i]
+	var versions []string
+	for _, t := range r.targets {
+		versions = append(versions, t.Version)
+		if t.PreviousVersion != "" {
+			versions = append(versions, t.PreviousVersion)
 		}
 	}
-
-	r.waitClusterVersion(day1CustomCluster, id, r.customKubectlIP, r.Version, len(r.ProvisionNodes), "40m")
-	r.customID, r.customReady = id, true
-	r.logNodeConfigs("day1-custom-")
-	r.checkCNI(day1CustomCluster, r.customKubectlIP, r.ProvisionCNI)
-	r.openAndShoot(clusterListPath, day1CustomCluster, "custom-provisioned-"+r.Version)
-}
-
-// SnapshotCustom writes a marker ConfigMap and takes an on-demand etcd snapshot that contains it.
-func (r *RancherDay1) SnapshotCustom() {
-	r.requireSnapshotRun()
-	kubectl := downstreamKubectl(r.Product)
-	markerCmd := kubectl + " delete configmap " + day1Marker + " -n default --ignore-not-found && " +
-		kubectl + " create configmap " + day1Marker + " -n default --from-literal=phase=before-snapshot"
-	out, err := onNode(r.customKubectlIP, markerCmd, time.Minute)
-	logCommand("Create marker on "+day1CustomCluster+" via "+r.customKubectlIP, markerCmd, out, err)
-	Expect(err).NotTo(HaveOccurred(), "create marker configmap")
-
-	before, err := rancher.SnapshotNames(listSnapshots())
-	Expect(err).NotTo(HaveOccurred())
-	gen := bumpGeneration("etcdSnapshotCreate", `{"generation":%d}`)
-	r.waitControlPlane("etcd snapshot create", "20m",
-		func(cp *rancher.ControlPlane) bool { return cp.SnapshotCreated(gen) },
-		func(cp *rancher.ControlPlane) bool { return cp.SnapshotCreateFailed(gen) })
-
-	Eventually(func() error {
-		r.snapshot, r.snapshotFile, err = rancher.NewSnapshot(listSnapshots(), before)
-		return err
-	}, "5m", "15s").Should(Succeed(), "snapshot object for generation %d", gen)
-	resources.LogLevel("info", "Created etcd snapshot %s (%s)", r.snapshot, r.snapshotFile)
-
-	r.openAndShoot(clusterListPath+"/"+rancher.FleetNamespace+"/"+day1CustomCluster+"#snapshots",
-		r.snapshotFile, "custom-snapshot")
-}
-
-// RestoreCustom deletes the marker, restores the snapshot and checks the marker is back.
-func (r *RancherDay1) RestoreCustom() {
-	r.requireSnapshotRun()
-	if r.snapshot == "" {
-		Skip("no etcd snapshot was taken")
-	}
-	kubectl := downstreamKubectl(r.Product)
-	deleteCmd := kubectl + " delete configmap " + day1Marker + " -n default"
-	out, err := onNode(r.customKubectlIP, deleteCmd, time.Minute)
-	logCommand("Delete marker on "+day1CustomCluster+" before restore", deleteCmd, out, err)
-	Expect(err).NotTo(HaveOccurred(), "delete marker configmap before restore")
-
-	restore := fmt.Sprintf(`{"name":%q,"generation":%%d,"restoreRKEConfig":"none"}`, r.snapshot)
-	gen := bumpGeneration("etcdSnapshotRestore", restore)
-	r.waitControlPlane("etcd snapshot restore", "40m",
-		func(cp *rancher.ControlPlane) bool { return cp.SnapshotRestored(gen) },
-		func(cp *rancher.ControlPlane) bool { return cp.SnapshotRestoreFailed(gen) })
-
-	getCmd := kubectl + " get configmap " + day1Marker + " -n default -o jsonpath={.data.phase}"
-	Eventually(func() error {
-		out, err = onNode(r.customKubectlIP, getCmd, time.Minute)
-		return err
-	}, "10m", "15s").Should(Succeed(), "marker configmap missing after restoring %s", r.snapshot)
-	logCommand("Marker after restoring "+r.snapshot, getCmd, out, nil)
-	r.waitClusterVersion(day1CustomCluster, r.customID, r.customKubectlIP, r.Version, len(r.ProvisionNodes), "20m")
-	r.openAndShoot(clusterListPath, day1CustomCluster, "custom-restored")
-}
-
-// ImportStandalone installs the previous release on the ImportNodes layout and imports it into Rancher.
-func (r *RancherDay1) ImportStandalone() {
-	r.requireImportRun()
-	names, kinds := make([]string, len(r.ImportNodes)), make([]string, len(r.ImportNodes))
-	for i, roles := range r.ImportNodes {
-		kinds[i] = "agent"
-		if rancher.IsServer(roles) {
-			kinds[i] = "server"
-		}
-		names[i] = fmt.Sprintf("day1-import-%d-%s", i+1, kinds[i])
-	}
-	ips, privateIPs := r.createNodes(names...)
-	var servers, agents []string
-	for i := range names {
-		resources.LogLevel("info", "Standalone %s %s node %s: public IP %s, private IP %s",
-			r.Product, kinds[i], names[i], ips[i], privateIPs[i])
-		if kinds[i] == "server" {
-			servers = append(servers, ips[i]+" ("+privateIPs[i]+")")
-		} else {
-			agents = append(agents, ips[i]+" ("+privateIPs[i]+")")
-		}
-	}
-	r.importKubectlIP = ips[0]
-	r.installStandalone(ips, privateIPs[0])
-	resources.LogLevel("info", "Standalone %s %s cluster installed; servers: %s; agents: %s",
-		r.Product, r.PreviousVersion, strings.Join(servers, ", "), orNone(agents))
-	r.logNodeConfigs("day1-import-")
-
-	id := createRancherCluster(day1ImportCluster, "", "")
-	token := r.registrationToken(id, "import command",
-		func(t *rancher.RegistrationToken) string { return t.InsecureCommand })
-	cmd, err := rancher.ImportCommand(token.InsecureCommand, downstreamKubectl(r.Product))
-	Expect(err).NotTo(HaveOccurred())
-	// The token in the manifest URL registers clusters to this Rancher, so it is masked in the log.
-	resources.LogLevel("info", "Importing %s into Rancher from node %s with: %s",
-		day1ImportCluster, r.importKubectlIP, token.Redact(cmd))
-	attempt := 0
-	Eventually(func() error {
-		attempt++
-		out, runErr := onNodeStdin(r.importKubectlIP, cmd, 3*time.Minute)
-		if runErr != nil {
-			resources.LogLevel("warn", "Import attempt %d on %s failed: %s\n%s", attempt, r.importKubectlIP,
-				token.Redact(runErr.Error()), token.Redact(out))
-
-			return errors.New(token.Redact(runErr.Error()))
-		}
-		resources.LogLevel("info", "Import attempt %d on %s output:\n%s", attempt, r.importKubectlIP,
-			token.Redact(strings.TrimSpace(out)))
-
-		return nil
-	}, "10m", "20s").Should(Succeed(), "apply rancher import manifest on %s", r.importKubectlIP)
-
-	r.waitClusterVersion(day1ImportCluster, id, r.importKubectlIP, r.PreviousVersion, len(r.ImportNodes), "20m")
-	r.importID = id
-	r.checkCNI(day1ImportCluster, r.importKubectlIP, r.ImportCNI)
-	r.openAndShoot(clusterListPath, day1ImportCluster, "imported-"+r.PreviousVersion)
-}
-
-// installStandalone starts the first server with cluster-init, then joins the other servers one at a time and the agents.
-func (r *RancherDay1) installStandalone(ips []string, firstPrivateIP string) {
-	first := map[string]any{}
-	if r.Product == "k3s" {
-		// rke2 always runs embedded etcd; k3s needs cluster-init for servers to join.
-		first["cluster-init"] = true
-	}
-	r.prepareStandaloneNode(ips[0], "server", first)
-	install := standaloneInstallCmd(r.Product, r.PreviousVersion, "server")
-	out, err := onNode(ips[0], install, 15*time.Minute)
-	logCommand("Install first "+r.Product+" server on "+ips[0], install, out, err)
-	Expect(err).NotTo(HaveOccurred(), "install %s %s server on %s", r.Product, r.PreviousVersion, ips[0])
-
-	var joinToken string
-	Eventually(func() (err error) {
-		joinToken, err = onNode(ips[0], "sudo cat /var/lib/rancher/"+r.Product+"/server/node-token", time.Minute)
-		return err
-	}, "5m", "10s").Should(Succeed(), "read join token from %s", ips[0])
-	r.browser.AddSecrets(joinToken)
-
-	port := "6443"
-	if r.Product == "rke2" {
-		port = "9345"
-	}
-	joinURL := "https://" + net.JoinHostPort(firstPrivateIP, port)
-	for i := 1; i < len(ips); i++ {
-		kind := "agent"
-		if rancher.IsServer(r.ImportNodes[i]) {
-			kind = "server"
-		}
-		r.prepareStandaloneNode(ips[i], kind, map[string]any{"server": joinURL, "token": joinToken})
-		install = standaloneInstallCmd(r.Product, r.PreviousVersion, kind)
-		out, err = onNode(ips[i], install, 15*time.Minute)
-		logCommand("Join "+r.Product+" "+kind+" "+ips[i]+" to "+joinURL, install, out, err)
-		Expect(err).NotTo(HaveOccurred(), "join %s %s on %s", kind, r.PreviousVersion, ips[i])
-	}
-}
-
-// prepareStandaloneNode prepares the host for the node's flags and writes its config.yaml;
-// owned holds the settings the test controls, which the flags may not override.
-func (r *RancherDay1) prepareStandaloneNode(ip, kind string, owned map[string]any) {
-	flags := r.ImportWorkerFlags
-	if kind == "server" {
-		flags = r.ImportServerFlags
-		if r.ImportCNI != "" && rancher.FlagsCNI(flags) == "" {
-			owned["cni"] = r.ImportCNI
-		}
-		for i := range r.ImportOptionalFiles {
-			fetchOptionalFile(ip, &r.ImportOptionalFiles[i])
-		}
-	}
-	if r.Product == "rke2" && rancher.IsCIS(flags) {
-		// rke2 refuses to start with profile: cis until the etcd user and CIS sysctls exist.
-		out, err := onNode(ip, cisHostPrep, 2*time.Minute)
-		logCommand("Prepare "+ip+" for the rke2 CIS profile", cisHostPrep, out, err)
-		Expect(err).NotTo(HaveOccurred(), "prepare %s for the rke2 CIS profile", ip)
-	}
-	content, err := rancher.NodeConfig(flags, owned)
-	Expect(err).NotTo(HaveOccurred(), "build %s config for %s", kind, ip)
-	if content != "" {
-		r.writeProductConfig(ip, content)
-	}
+	resources.LogLevel("info", "KDM PR %s targets %s, the branch this Rancher line reads; its data.json %s lists %s",
+		r.KDMSource, r.KDMBranch, r.DataURL, strings.Join(versions, ", "))
 }
 
 // cisHostPrep is the rke2 CIS host setup from the hardening guide, as the qa-infra playbook applies it.
 const cisHostPrep = `sudo sh -c 'getent passwd etcd >/dev/null || useradd -r -c "etcd user" -s /sbin/nologin -M etcd -U
 printf "%s\n" vm.panic_on_oom=0 vm.overcommit_memory=1 kernel.panic=10 kernel.panic_on_oops=1 \
   kernel.keys.root_maxbytes=25000000 > /etc/sysctl.d/60-rke2-cis.conf && systemctl restart systemd-sysctl'`
-
-// fetchOptionalFile downloads one OPTIONAL_FILES entry, already validated by rancher.ParseOptionalFiles.
-func fetchOptionalFile(ip string, f *rancher.OptionalFile) {
-	dest := resources.ShellQuote(f.Dest)
-	cmd := "sudo mkdir -p " + resources.ShellQuote(filepath.Dir(f.Dest)) +
-		" && sudo curl -sfL --retry 3 -o " + dest + " " + resources.ShellQuote(f.URL) + " && sudo chmod 644 " + dest
-	if f.SHA256 != "" {
-		cmd += " && echo " + resources.ShellQuote(f.SHA256+"  "+f.Dest) + " | sudo sha256sum -c -"
-	}
-	out, err := onNode(ip, cmd, 2*time.Minute)
-	logCommand("Fetch optional file "+f.Dest+" on "+ip, cmd, out, err)
-	Expect(err).NotTo(HaveOccurred(), "fetch optional file %s on %s", f.Dest, ip)
-}
-
-// writeProductConfig writes /etc/rancher/<product>/config.yaml over stdin so the join token stays off
-// command lines; logNodeConfigs logs the redacted result.
-func (r *RancherDay1) writeProductConfig(ip, content string) {
-	dir := "/etc/rancher/" + r.Product
-	file := dir + "/config.yaml"
-	cmd := "sudo mkdir -p " + dir + " && sudo tee " + file + " >/dev/null && sudo chmod 600 " + file
-	_, err := resources.RunCommandOnNodeWithStdin(cmd, ip, strings.NewReader(content))
-	logCommand("Write "+file+" on "+ip, cmd, "", err)
-	Expect(err).NotTo(HaveOccurred(), "write %s config on %s", r.Product, ip)
-}
 
 // logNodeConfigs logs, at debug level, the redacted product config of every created node whose name has prefix.
 func (r *RancherDay1) logNodeConfigs(prefix string) {
@@ -536,44 +298,6 @@ func (r *RancherDay1) nodeConfig(ip string) string {
 	}
 
 	return b.String()
-}
-
-// CheckImportUpgradeDropdown screenshots the imported cluster's edit dropdown and checks the version under test is offered.
-func (r *RancherDay1) CheckImportUpgradeDropdown() {
-	r.requireImport()
-	r.checkDropdown(clusterListPath+"/"+rancher.FleetNamespace+"/"+day1ImportCluster+"?mode=edit",
-		importedSelect, "import-upgrade", r.Version)
-}
-
-// UpgradeImported moves the imported cluster to the version under test through Rancher's version management.
-func (r *RancherDay1) UpgradeImported() {
-	r.requireImport()
-	field := r.Product + "Config" // k3sConfig or rke2Config on the management cluster
-
-	// Rancher fills <product>Config once it has detected the distro; patching earlier would race it.
-	Eventually(func() (string, error) {
-		return rancherKubectl("get", "clusters.management.cattle.io", r.importID,
-			"-o", "jsonpath={.spec."+field+".kubernetesVersion}")
-	}, "10m", "15s").ShouldNot(BeEmpty(), "rancher never detected %s on %s", r.Product, day1ImportCluster)
-
-	annotate := []string{
-		"annotate", "--overwrite", "clusters.management.cattle.io", r.importID,
-		"rancher.io/imported-cluster-version-management=true",
-	}
-	out, err := rancherKubectl(annotate...)
-	logCommand("Enable version management on "+day1ImportCluster, kubectlLine(annotate...), out, err)
-	Expect(err).NotTo(HaveOccurred(), "enable version management on %s", day1ImportCluster)
-	patch := []string{
-		"patch", "clusters.management.cattle.io", r.importID, "--type=merge",
-		"-p", fmt.Sprintf(`{"spec":{%q:{"kubernetesVersion":%q}}}`, field, r.Version),
-	}
-	out, err = rancherKubectl(patch...)
-	logCommand("Upgrade "+day1ImportCluster+" to "+r.Version, kubectlLine(patch...), out, err)
-	Expect(err).NotTo(HaveOccurred(), "request upgrade of %s to %s", day1ImportCluster, r.Version)
-
-	r.waitClusterVersion(day1ImportCluster, r.importID, r.importKubectlIP, r.Version, len(r.ImportNodes), "40m")
-	r.checkCNI(day1ImportCluster, r.importKubectlIP, r.ImportCNI)
-	r.openAndShoot(clusterListPath, day1ImportCluster, "imported-upgraded-"+r.Version)
 }
 
 // CollectDebug saves the failure, Rancher, Kubernetes and node logs plus a screenshot for a failed spec.
@@ -660,7 +384,12 @@ func (r *RancherDay1) saveNodeDebug(save func(name, out string, err error)) {
 		// The downstream rancher-webhook fails closed; its scheduling events explain a stuck restore.
 		"webhook-pods.txt": kubectl + " describe pods -n cattle-system -l app=rancher-webhook",
 	}
-	for label, ip := range map[string]string{"custom": r.customKubectlIP, "import": r.importKubectlIP} {
+	clusters := map[string]string{}
+	for _, t := range r.targets {
+		clusters[debugLabel(t.custom)], clusters[debugLabel(t.imported)] =
+			t.customKubectlIP, t.importKubectlIP
+	}
+	for label, ip := range clusters {
 		if ip == "" {
 			continue
 		}
@@ -822,28 +551,6 @@ func (r *RancherDay1) requireImportRun() {
 	r.requireAPI()
 }
 
-// requireSnapshotRun skips the etcd snapshot/restore steps when the run deselected them, e.g. GA post-release.
-func (r *RancherDay1) requireSnapshotRun() {
-	if !r.RunSnapshot {
-		Skip("etcd snapshot/restore not selected (runSnapshot=false)")
-	}
-	r.requireCustom()
-}
-
-func (r *RancherDay1) requireCustom() {
-	r.requireProvisionRun()
-	if !r.customReady {
-		Skip("custom cluster was not provisioned")
-	}
-}
-
-func (r *RancherDay1) requireImport() {
-	r.requireImportRun()
-	if r.importID == "" {
-		Skip("standalone cluster was not imported")
-	}
-}
-
 func (r *RancherDay1) checkDropdown(path, selector, label, want string) {
 	Expect(r.browser.Open(path, "Kubernetes Version", 3*time.Minute)).To(Succeed())
 	options, err := r.browser.DropdownOptions(selector, want, time.Minute)
@@ -929,29 +636,6 @@ func (r *RancherDay1) registrationToken(clusterID, what string,
 	r.browser.AddSecrets(token.Secrets()...)
 
 	return token
-}
-
-// createNodes launches one EC2 instance per suffix and returns public and private IPs in suffix order.
-func (r *RancherDay1) createNodes(suffixes ...string) (ips, privateIPs []string) {
-	if r.awsClient == nil {
-		client, err := aws.AddClient(r.cluster)
-		Expect(err).NotTo(HaveOccurred(), "create AWS client for downstream nodes")
-		Expect(client.UseInstanceSSHKey(context.Background(), r.cluster.ServerIPs[0])).To(Succeed())
-		r.awsClient = client
-	}
-
-	for _, suffix := range suffixes {
-		// One call per node: CreateInstances returns IPs in completion order, not name order.
-		public, private, _, err := r.awsClient.CreateInstances(r.ResourceName + "-" + suffix)
-		Expect(err).NotTo(HaveOccurred(), "create %s node", suffix)
-		ips, privateIPs = append(ips, public[0]), append(privateIPs, private[0])
-		r.nodeIPs[suffix] = public[0]
-	}
-	for _, ip := range ips {
-		Expect(resources.WaitForSSHReadyWithTimeout(ip, 10*time.Minute)).To(Succeed())
-	}
-
-	return ips, privateIPs
 }
 
 func (r *RancherDay1) waitClusterVersion(name, id, kubectlIP, version string, nodes int, timeout string) {
@@ -1050,12 +734,12 @@ echo "== env file PATH"; grep -h "^PATH=" /etc/systemd/system/rancher-system-age
 echo "== /usr/local mount"; findmnt -no SOURCE,FSTYPE,OPTIONS /usr/local 2>/dev/null || echo "not a separate mount"
 echo "== binaries"; ls -l /usr/local/bin/k3s /usr/local/bin/rke2 /usr/bin/rke2 /opt/bin/k3s /opt/rke2/bin/rke2 2>&1'`
 
-// systemAgentErrors returns the instructions the custom nodes' rancher-system-agent failed to run
-// in the last hour, e.g. `exec: "k3s": executable file not found in $PATH`.
-func (r *RancherDay1) systemAgentErrors() string {
+// systemAgentErrors returns the instructions the rancher-system-agent of the nodes named prefix* failed
+// to run in the last hour, e.g. `exec: "k3s": executable file not found in $PATH`.
+func (r *RancherDay1) systemAgentErrors(prefix string) string {
 	var lines []string
 	for name, ip := range r.nodeIPs {
-		if !strings.HasPrefix(name, "day1-custom-") {
+		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
 		out, err := onNode(ip, `sudo journalctl -u rancher-system-agent --since "-1h" --no-pager |`+
@@ -1116,9 +800,10 @@ func checkNodes(listing, version string, count int) error {
 	return nil
 }
 
-// bumpGeneration sets spec.rkeConfig.<field> to body (holding one %d) with the next generation and returns it.
-func bumpGeneration(field, body string) int {
-	raw, err := rancherKubectl("get", "clusters.provisioning.cattle.io", "-n", rancher.FleetNamespace, day1CustomCluster,
+// bumpGeneration sets the cluster's spec.rkeConfig.<field> to body (holding one %d) with the next generation
+// and returns it.
+func bumpGeneration(cluster, field, body string) int {
+	raw, err := rancherKubectl("get", "clusters.provisioning.cattle.io", "-n", rancher.FleetNamespace, cluster,
 		"-o", "jsonpath={.spec.rkeConfig."+field+".generation}")
 	Expect(err).NotTo(HaveOccurred())
 	current := 0
@@ -1130,11 +815,11 @@ func bumpGeneration(field, body string) int {
 	gen := current + 1
 	patch := fmt.Sprintf(`{"spec":{"rkeConfig":{%q:`+body+`}}}`, field, gen)
 	args := []string{
-		"patch", "clusters.provisioning.cattle.io", "-n", rancher.FleetNamespace, day1CustomCluster,
+		"patch", "clusters.provisioning.cattle.io", "-n", rancher.FleetNamespace, cluster,
 		"--type=merge", "-p", patch,
 	}
 	out, err := rancherKubectl(args...)
-	logCommand(fmt.Sprintf("Request %s generation %d on %s", field, gen, day1CustomCluster), kubectlLine(args...), out, err)
+	logCommand(fmt.Sprintf("Request %s generation %d on %s", field, gen, cluster), kubectlLine(args...), out, err)
 	Expect(err).NotTo(HaveOccurred(), "request %s generation %d", field, gen)
 
 	return gen
@@ -1142,20 +827,20 @@ func bumpGeneration(field, body string) int {
 
 // waitControlPlane waits until done; once failed is true Rancher has given up on the request,
 // so it stops at once and reports what the custom nodes' system agents logged.
-func (r *RancherDay1) waitControlPlane(what, timeout string, done, failed func(*rancher.ControlPlane) bool) {
+func (r *RancherDay1) waitControlPlane(t *day1Target, what, timeout string, done, failed func(*rancher.ControlPlane) bool) {
 	var last, phases string
 	var phaseSince time.Time
 	Eventually(func(g Gomega) {
 		raw, err := rancherKubectl("get", "rkecontrolplanes.rke.cattle.io", "-n", rancher.FleetNamespace,
-			day1CustomCluster, "-o", "json")
+			t.custom, "-o", "json")
 		g.Expect(err).NotTo(HaveOccurred())
 		cp, err := rancher.ParseControlPlane(raw)
 		g.Expect(err).NotTo(HaveOccurred())
-		logChange(&last, "Waiting for "+what+" on "+day1CustomCluster, fmt.Sprintf("create=%s restore=%s ready=%v",
+		logChange(&last, "Waiting for "+what+" on "+t.custom, fmt.Sprintf("create=%s restore=%s ready=%v",
 			cp.Status.ETCDSnapshotCreatePhase, cp.Status.ETCDSnapshotRestorePhase, cp.Ready()))
 		if failed(cp) {
 			StopTrying(fmt.Sprintf("rancher reports %s Failed on %s; rancher-system-agent errors:\n%s",
-				what, day1CustomCluster, r.systemAgentErrors())).Now()
+				what, t.custom, r.systemAgentErrors(t.custom+"-"))).Now()
 		}
 		if now := fmt.Sprintf("create=%s restore=%s", cp.Status.ETCDSnapshotCreatePhase,
 			cp.Status.ETCDSnapshotRestorePhase); now != phases {
@@ -1163,20 +848,20 @@ func (r *RancherDay1) waitControlPlane(what, timeout string, done, failed func(*
 		}
 		if heldFor(&phaseSince, !done(cp), time.Now()) > phaseStall {
 			StopTrying(fmt.Sprintf("%s on %s stuck at %s for %s; rancher: %q; downstream rancher-webhook pods:\n%s",
-				what, day1CustomCluster, phases, phaseStall, cp.ReadyMessage(), r.customWebhookPods())).Now()
+				what, t.custom, phases, phaseStall, cp.ReadyMessage(), r.webhookPods(t.customKubectlIP))).Now()
 		}
 		g.Expect(done(cp)).To(BeTrue(), "%s not finished: create=%s restore=%s ready=%v", what,
 			cp.Status.ETCDSnapshotCreatePhase, cp.Status.ETCDSnapshotRestorePhase, cp.Ready())
-	}, timeout, "20s").Should(Succeed(), "%s on %s", what, day1CustomCluster)
+	}, timeout, "20s").Should(Succeed(), "%s on %s", what, t.custom)
 }
 
 // phaseStall bounds one snapshot/restore phase; each normally takes minutes. A restore whose only worker is
 // stopped can wait forever for the cluster agent (k3s, archive 23), behind the fail-closed downstream webhook.
 const phaseStall = 15 * time.Minute
 
-// customWebhookPods shows where the custom cluster's rancher-webhook runs, since it fails closed when it can't.
-func (r *RancherDay1) customWebhookPods() string {
-	out, err := onNode(r.customKubectlIP, downstreamKubectl(r.Product)+
+// webhookPods shows where a downstream cluster's rancher-webhook runs, since it fails closed when it can't.
+func (r *RancherDay1) webhookPods(kubectlIP string) string {
+	out, err := onNode(kubectlIP, downstreamKubectl(r.Product)+
 		" get pods -n cattle-system -l app=rancher-webhook -o wide", time.Minute)
 	if err != nil {
 		return "unavailable: " + err.Error()
@@ -1185,9 +870,9 @@ func (r *RancherDay1) customWebhookPods() string {
 	return out
 }
 
-func listSnapshots() string {
+func listSnapshots(cluster string) string {
 	raw, err := rancherKubectl("get", "etcdsnapshots.rke.cattle.io", "-n", rancher.FleetNamespace,
-		"-l", "rke.cattle.io/cluster-name="+day1CustomCluster, "-o", "json")
+		"-l", "rke.cattle.io/cluster-name="+cluster, "-o", "json")
 	Expect(err).NotTo(HaveOccurred(), "list etcd snapshots")
 
 	return raw
@@ -1425,11 +1110,13 @@ func runningHelmOperations(pods string) []string {
 // cluster an earlier spec left broken isn't blamed on the reboot.
 func (r *RancherDay1) readyDownstream(when string) map[string]string {
 	ids := map[string]string{}
-	if r.customReady {
-		ids[day1CustomCluster] = r.customID
-	}
-	if r.importID != "" {
-		ids[day1ImportCluster] = r.importID
+	for _, t := range r.targets {
+		if t.customReady {
+			ids[t.custom] = t.customID
+		}
+		if t.importReady {
+			ids[t.imported] = t.importID
+		}
 	}
 	for name, id := range ids {
 		if status, _ := clusterReady(id); status != "True" {

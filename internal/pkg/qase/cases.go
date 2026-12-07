@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 
@@ -64,6 +65,26 @@ func (cs CaseSpecs) Minus(specs ...string) CaseSpecs {
 	return kept
 }
 
+// ForTarget returns the cases one version's run receives. Specs in perTarget are renamed for the version;
+// cases with none of them (e.g. the one-time Rancher install) are kept only when withShared is true.
+func (cs CaseSpecs) ForTarget(perTarget map[string]bool, rename func(string) string, withShared bool) CaseSpecs {
+	out := CaseSpecs{}
+	for id, names := range cs {
+		renamed, versioned := make([]string, len(names)), false
+		for i, n := range names {
+			renamed[i] = n
+			if perTarget[n] {
+				renamed[i], versioned = rename(n), true
+			}
+		}
+		if versioned || withShared {
+			out[id] = renamed
+		}
+	}
+
+	return out
+}
+
 // SpecReportCaseResults reports one result per case into QASE_RUN_ID, for suites that cover several cases.
 func (c Client) SpecReportCaseResults(
 	ctx context.Context, cluster *driver.Cluster, report *ginkgo.Report, cases CaseSpecs, reportSummary string,
@@ -72,10 +93,21 @@ func (c Client) SpecReportCaseResults(
 	if err != nil {
 		return fmt.Errorf("invalid QASE_RUN_ID: %w", err)
 	}
+
+	return c.SpecReportCaseResultsToRun(ctx, cluster, report, cases, runID, reportSummary)
+}
+
+// SpecReportCaseResultsToRun reports one result per case into runID, e.g. one run per tested version.
+func (c Client) SpecReportCaseResultsToRun(
+	ctx context.Context, cluster *driver.Cluster, report *ginkgo.Report, cases CaseSpecs, runID int64, reportSummary string,
+) error {
+	if runID <= 0 || runID > math.MaxInt32 {
+		return fmt.Errorf("invalid Qase run ID %d", runID)
+	}
 	tcs, _ := specReportToTestCase(report)
 	var errs []error
 	for _, req := range caseResults(cluster, tcs, cases, int32(runID), reportSummary) {
-		resources.LogLevel("info", "Qase case %d: %s", *req.caseID, req.status)
+		resources.LogLevel("info", "Qase run %d case %d: %s", runID, *req.caseID, req.status)
 		if cerr := c.createTestResult(ctx, &req); cerr != nil {
 			errs = append(errs, fmt.Errorf("case %d: %w", *req.caseID, cerr))
 		}

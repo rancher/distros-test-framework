@@ -263,3 +263,55 @@ func TestHeldFor(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTargets(t *testing.T) {
+	// Empty lists keep the single-version inputs, as one-version jobs pass them today.
+	got, runs, err := ParseTargets("", "", "", "v1.37.3+k3s1", "v1.37.2+k3s1", true)
+	if err != nil || len(runs) != 0 ||
+		!reflect.DeepEqual(got, []Target{{Version: "v1.37.3+k3s1", PreviousVersion: "v1.37.2+k3s1"}}) {
+		t.Fatalf("single version fallback = %v, %v, %v", got, runs, err)
+	}
+
+	got, runs, err = ParseTargets(" v1.37.3+k3s1, v1.36.7+k3s1,v1.35.11+k3s1", "v1.37.2+k3s1,v1.36.6+k3s1,v1.35.10+k3s1",
+		"1168,1167,1166", "v1.37.3+k3s1", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 3 || got[1] != (Target{Version: "v1.36.7+k3s1", PreviousVersion: "v1.36.6+k3s1"}) ||
+		!reflect.DeepEqual(runs, []int64{1168, 1167, 1166}) {
+		t.Errorf("matrix = %v, runs %v", got, runs)
+	}
+
+	// Without the import workflow no previous release is needed or kept.
+	got, _, err = ParseTargets("v1.37.3+k3s1,v1.36.7+k3s1", "", "", "v1.37.3+k3s1", "v1.37.2+k3s1", false)
+	if err != nil || got[0].PreviousVersion != "" || got[1].PreviousVersion != "" {
+		t.Errorf("no import: %v, %v", got, err)
+	}
+
+	for name, c := range map[string][3]string{
+		"previous missing for several": {"v1.37.3+k3s1,v1.36.7+k3s1", "", ""},
+		"previous count":               {"v1.37.3+k3s1,v1.36.7+k3s1", "v1.37.2+k3s1", ""},
+		"run count":                    {"v1.37.3+k3s1,v1.36.7+k3s1", "v1.37.2+k3s1,v1.36.6+k3s1", "1168"},
+		"two of one minor":             {"v1.37.3+k3s1,v1.37.2+k3s1", "v1.37.1+k3s1,v1.37.0+k3s1", ""},
+		"not a version":                {"1.37.3", "v1.37.2+k3s1", ""},
+		"bad run":                      {"v1.37.3+k3s1", "v1.37.2+k3s1", "run-1168"},
+	} {
+		if _, _, err := ParseTargets(c[0], c[1], c[2], "v1.37.3+k3s1", "", true); err == nil {
+			t.Errorf("%s: accepted %q / %q / %q", name, c[0], c[1], c[2])
+		}
+	}
+}
+
+func TestNewTargetsNames(t *testing.T) {
+	one := newTargets([]Target{{Version: "v1.37.3+rke2r1"}})
+	if one[0].custom != "day1-custom" || one[0].imported != "day1-import" {
+		t.Errorf("a single version must keep today's cluster names, got %s / %s", one[0].custom, one[0].imported)
+	}
+	many := newTargets([]Target{{Version: "v1.37.3+rke2r1"}, {Version: "v1.36.7-rc1+rke2r1"}})
+	if many[1].custom != "day1-custom-1-36" || many[1].imported != "day1-import-1-36" {
+		t.Errorf("several versions are named by minor, got %s / %s", many[1].custom, many[1].imported)
+	}
+	if debugLabel(many[1].imported) != "import-1-36" || debugLabel(one[0].custom) != "custom" {
+		t.Errorf("debug labels %q %q", debugLabel(many[1].imported), debugLabel(one[0].custom))
+	}
+}

@@ -30,6 +30,14 @@ const (
 	specUpgrade        = "Upgrades the imported cluster to the version under test"
 )
 
+// perVersionSpecs run once per entry of VERSIONS, named with forVersion; the others run once.
+var perVersionSpecs = map[string]bool{
+	specCreateDropdown: true, specProvision: true, specSnapshot: true, specRestore: true,
+	specImport: true, specImportDropdown: true, specUpgrade: true,
+}
+
+func forVersion(spec, version string) string { return spec + " for " + version }
+
 // rancherDeployed gates the day-1 specs: without a running Rancher they can only time out.
 var rancherDeployed bool
 
@@ -69,21 +77,20 @@ var _ = Describe("Test Rancher Day-1 Operations:", Ordered, ContinueOnFailure, f
 
 	It(specLoadKDM, func() { day1.LoadKDM() })
 
-	It(specCreateDropdown, func() { day1.CheckCreateDropdown() })
-
-	It(specProvision, func() { day1.ProvisionCustom() })
-
-	It(specSnapshot, func() { day1.SnapshotCustom() })
-
-	It(specRestore, func() { day1.RestoreCustom() })
-
-	It(specImport, func() { day1.ImportStandalone() })
-
-	It(specImportDropdown, func() {
-		day1.CheckImportUpgradeDropdown()
-	})
-
-	It(specUpgrade, func() { day1.UpgradeImported() })
+	// One spec per version and step. The first version's spec starts the step for every version, and the
+	// others wait for their own cluster, so the versions run side by side in Rancher.
+	perVersion := func(spec string, run func(i int)) {
+		for i, t := range day1Targets {
+			It(forVersion(spec, t.Version), func() { run(i) })
+		}
+	}
+	perVersion(specCreateDropdown, day1.CheckCreateDropdown)
+	perVersion(specProvision, day1.ProvisionCustom)
+	perVersion(specSnapshot, day1.SnapshotCustom)
+	perVersion(specRestore, day1.RestoreCustom)
+	perVersion(specImport, day1.ImportStandalone)
+	perVersion(specImportDropdown, day1.CheckImportUpgradeDropdown)
+	perVersion(specUpgrade, day1.UpgradeImported)
 
 	// Last, so the reboot meets a settled Rancher and also checks the downstream clusters reconnect.
 	It(specReboot, func() { day1.RebootHost() })
