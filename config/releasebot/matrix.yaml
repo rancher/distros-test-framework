@@ -133,7 +133,7 @@ jobs:
      path: distros_qa/rke2-tests/rke2_deploy_rancher_prime_release_rpm_qainfra}
   - {name: rke2-deploy-rancher-prime-staging, product: rke2, controller: mower, phase: 5, code: rg,
      path: distros_qa/rke2-tests/rke2_deploy_rancher_prime_staging_rpm_qainfra}
-  # Kata takes about 3 hours and its job runs one build at a time, so it goes last to hold no other phase.
+  # Kata takes about 3 hours, so it goes last to hold no other phase.
   - {name: rke2-kata, product: rke2, controller: mower, phase: 5, code: kt,
      path: distros_qa/rke2-tests/rke2_kata_qainfra}
   ## k3s
