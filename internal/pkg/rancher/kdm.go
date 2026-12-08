@@ -1,6 +1,7 @@
 package rancher
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,8 @@ const maxMetadataBytes = 64 << 20
 
 var (
 	prURLPattern = regexp.MustCompile(`^https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)/?$`)
+	// githubFilePattern matches a file page such as github.com/o/r/blob/dev-v2.16/data/data.json.
+	githubFilePattern = regexp.MustCompile(`^https://github\.com/([\w.-]+/[\w.-]+)/(?:blob|raw)/([^?#]+)$`)
 	// Rejects anything a remote shell could misread: versions are interpolated into install commands.
 	versionPattern = regexp.MustCompile(`^v\d+\.\d+\.\d+(-rc\d+)?\+(k3s|rke2r)\d+$`)
 )
@@ -59,6 +62,10 @@ func ValidateVersion(product, version string) error {
 // to the PR head commit, so a later push can't change the run, plus the PR's base branch ("" for a URL).
 func ResolveDataURL(ctx context.Context, apiBase, source string) (dataURL, baseBranch string, err error) {
 	source = strings.TrimSpace(source)
+	// A GitHub file page (blob) serves HTML; its raw file is the data.json.
+	if b := githubFilePattern.FindStringSubmatch(source); b != nil {
+		return "https://raw.githubusercontent.com/" + b[1] + "/" + b[2], "", nil
+	}
 	m := prURLPattern.FindStringSubmatch(source)
 	if m == nil {
 		u, perr := url.Parse(source)
@@ -157,6 +164,10 @@ func getJSON(ctx context.Context, client *http.Client, target string, out any) e
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("GET %s: status %d: %s", target, resp.StatusCode, truncate(body))
+	}
+	if trimmed := bytes.TrimSpace(body); len(trimmed) > 0 && trimmed[0] == '<' {
+		return fmt.Errorf("GET %s returned an HTML page, not JSON; use the raw file URL "+
+			"(https://raw.githubusercontent.com/<owner>/<repo>/<ref>/data/data.json) or a KDM PR URL", target)
 	}
 
 	return json.Unmarshal(body, out)

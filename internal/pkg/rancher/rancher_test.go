@@ -80,6 +80,14 @@ func TestResolveDataURL(t *testing.T) {
 		t.Fatalf("PR resolve = %q, %q, %v; want %q, dev-v2.16", got, base, err, want)
 	}
 
+	// archive: KDM_SOURCE pasted as the GitHub page, which serves HTML.
+	page := "https://github.com/rancher/kontainer-driver-metadata/blob/dev-v2.16/data/data.json"
+	got, base, err = ResolveDataURL(ctx, api.URL, page)
+	if want := "https://raw.githubusercontent.com/rancher/kontainer-driver-metadata/dev-v2.16/data/data.json"; err != nil ||
+		got != want || base != "" {
+		t.Fatalf("blob URL = %q, %q, %v; want %q", got, base, err, want)
+	}
+
 	raw := "https://raw.githubusercontent.com/o/r/sha/data/data.json"
 	if got, base, err = ResolveDataURL(ctx, api.URL, raw); err != nil || got != raw || base != "" {
 		t.Fatalf("raw URL passthrough = %q, %q, %v", got, base, err)
@@ -430,5 +438,16 @@ func TestVersionMatches(t *testing.T) {
 		if got := VersionMatches(c.reported, c.version); got != c.want {
 			t.Errorf("VersionMatches(%q, %q) = %v, want %v", c.reported, c.version, got, c.want)
 		}
+	}
+}
+
+func TestFetchReleasesRejectsHTML(t *testing.T) {
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("\n<!DOCTYPE html><html>GitHub file page</html>"))
+	}))
+	defer page.Close()
+	_, err := FetchReleases(context.Background(), page.URL+"/blob/dev-v2.16/data/data.json", "k3s")
+	if err == nil || !strings.Contains(err.Error(), "returned an HTML page, not JSON") {
+		t.Fatalf("HTML response must name the problem, got %v", err)
 	}
 }

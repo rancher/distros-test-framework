@@ -271,7 +271,7 @@ Every suite flag can also be set in `config/.env`; a flag given on the command l
 | `SERVER_FLAGS`, `WORKER_FLAGS`, `OPTIONAL_FILES`, `INSTALL_METHOD` | n/a (cluster config) | host cluster install. rke2 `profile: cis` needs the PSA file in `OPTIONAL_FILES` and `pod-security-admission-config-file` in `SERVER_FLAGS` |
 | `CHARTS_VERSION`, `CHARTS_REPO_NAME`, `CHARTS_REPO_URL`, `CHARTS_ARGS` | `-chartsVersion` … | Rancher chart to install |
 | `CERT_MANAGER_VERSION` | `-certManagerVersion` | cert-manager version |
-| `KDM_SOURCE` | `-kdmSource` | data.json URL or KDM PR |
+| `KDM_SOURCE` | `-kdmSource` | KDM PR URL (pinned to its head commit), raw data.json URL, or a GitHub file page such as `https://github.com/rancher/kontainer-driver-metadata/blob/dev-v2.16/data/data.json` (read through its raw URL). Only a PR gets the KDM branch check |
 | `K8S_VERSION` | `-k8sVersion` | optional; defaults to, and must equal, `INSTALL_VERSION` |
 | `VERSIONS` | `-versions` | required: comma-separated versions the provision and import workflows run on, one per minor, including `INSTALL_VERSION` (see above) |
 | `K8S_PREVIOUS_VERSIONS` | `-k8sPreviousVersions` | comma-separated released versions the imported clusters start on, one per entry of `VERSIONS`; required with `RUN_IMPORT=true` |
