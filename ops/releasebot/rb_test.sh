@@ -39,10 +39,10 @@ check() {
 P=$tmp/pin
 triage="-triage-local -triage-manifest $P/triage-skill.sha256"
 bumps="-matrix $P/matrix.yaml -bumps-config $P/bumps.yaml"
-check "tok -message v1.37.3-rc1+k3s1 v1.37.3-rc1+rke2r1 -matrix $P/matrix.yaml" plan v1.37.3-rc1+k3s1 v1.37.3-rc1+rke2r1
+check "tok -message v1.37.3-rc1+k3s1 v1.37.3-rc1+rke2r1 -matrix $P/matrix.yaml" dry-run v1.37.3-rc1+k3s1 v1.37.3-rc1+rke2r1
 check "tok -message v1.37.3-rc1+k3s1 baler -dry-run=false -matrix $P/matrix.yaml $triage" run v1.37.3-rc1+k3s1 baler
 check "tok -resume -dry-run=false -matrix $P/matrix.yaml $triage" resume
-check "tok -bumps $bumps -bumps-product rke2" bumps-plan rke2
+check "tok -bumps $bumps -bumps-product rke2" bumps-dry-run rke2
 check "tok -bumps -dry-run=false -poll 30s $bumps $triage" bumps
 check "tok -bumps -dry-run=false -poll 30s $bumps -bumps-product rke2 -bumps-accept 11744,11746 $triage" bumps accept=11744,11746 rke2
 check "tok -bumps -resume -dry-run=false -poll 30s $bumps $triage" resume-bumps
@@ -80,8 +80,8 @@ fi
 
 # A branch left in the env file (rb dtf-ref) is told before bumps too.
 echo "RELEASEBOT_DTF_REF=releasebot-qainfra-rc1" >"$tmp/env"
-if ! rb bumps-plan rke2 2>&1 >/dev/null | grep -q "sets RELEASEBOT_DTF_REF"; then
-	echo "rb bumps-plan: no warning for the env file's RELEASEBOT_DTF_REF" >&2
+if ! rb bumps-dry-run rke2 2>&1 >/dev/null | grep -q "sets RELEASEBOT_DTF_REF"; then
+	echo "rb bumps-dry-run: no warning for the env file's RELEASEBOT_DTF_REF" >&2
 	exit 1
 fi
 

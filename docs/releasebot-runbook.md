@@ -105,7 +105,7 @@ commit").
 - By hand, a dry-run with the release's real tags. It checks the tags on GitHub and each job and
   its parameters on Jenkins, and triggers nothing:
   ```
-  rb plan v1.37.2-rc2+k3s1 v1.37.2-rc2+rke2r1
+  rb dry-run v1.37.2-rc2+k3s1 v1.37.2-rc2+rke2r1
   ```
   The tokens load in `rb`'s own process, so your terminal never holds them. A warning "not
   checked on jenkins ... is not set" means a missing `JENKINS_<CONTROLLER>_AUTH`.
@@ -179,14 +179,14 @@ to Qase; their results go on their own issues.
 
 1. **The plan** (reads GitHub only):
    ```
-   rb bumps-plan
+   rb bumps-dry-run
    ```
    It lists each job (product, branch, version, its issues and checks), every main issue with
    what happens to each backport (`validate` or `person`, and "not in To Test" for backports
    found outside the column), the bumps for a person with the reason, and the other To Test
-   issues. `rb bumps-plan rke2` (or `k3s`) reads one board only. A backport the bot gives a person
+   issues. `rb bumps-dry-run rke2` (or `k3s`) reads one board only. A backport the bot gives a person
    only because its PR changes more than versions (a `package:` line, say) can be validated on
-   your word: add `accept=11744,11746` to `rb bumps-plan` and `rb bumps`; the plan and the prompt
+   your word: add `accept=11744,11746` to `rb bumps-dry-run` and `rb bumps`; the plan and the prompt
    mark it "(accepted)".
 2. **The run:** `rb bumps` (or `rb bumps rke2`). It prints the plan again and asks
    `Validate these <n> issues with <m> jobs? Type yes to start:`. Nothing starts without `yes`.
