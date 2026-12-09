@@ -198,7 +198,7 @@ func ParseRegistrationToken(raw string) (*RegistrationToken, error) {
 			continue
 		}
 		if t.NeedsSecret() && t.TokenSecretName == "" {
-			return nil, errors.New("registration commands are templates but name no token secret")
+			return nil, errors.New("registration commands are templates, but status.tokenSecretName is empty")
 		}
 
 		return &t, nil

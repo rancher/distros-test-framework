@@ -10,7 +10,7 @@ import (
 	"github.com/onsi/ginkgo/v2/types"
 )
 
-// Spec names; qaseCases (rancherday1_suite_test.go) groups them into Qase cases.
+// Spec names; qaseCaseSets (rancherday1_suite_test.go) groups them into Qase cases.
 const (
 	specStartUp        = "Start Up with no issues"
 	specNodes          = "Validate Nodes"
