@@ -886,7 +886,7 @@ func onNode(ip, cmd string, timeout time.Duration) (string, error) {
 }
 
 // CheckReleaseArtifacts runs release_checks.sh for version before any infrastructure is created. It checks
-// the GitHub assets, Docker Hub images and Prime registry: the staging registry for an RC, registry.rancher.com for GA.
+// the GitHub assets, Docker Hub images and Prime registry: PRIME_RC_REGISTRY for an RC, registry.rancher.com for GA.
 // A non-empty rpmTargets (see RPMTargets) also checks those signed RPM repositories.
 func CheckReleaseArtifacts(script, version, rpmTargets string, timeout time.Duration) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

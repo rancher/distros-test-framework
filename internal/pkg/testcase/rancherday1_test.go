@@ -150,7 +150,7 @@ func TestImagePullFailures(t *testing.T) {
 	pods := `{"items":[
 	 {"metadata":{"name":"apply-rke2-master-plan-on-n1"},"status":{
 	   "initContainerStatuses":[{"image":"rancher/kubectl:v1.37","state":{"terminated":{}}}],
-	   "containerStatuses":[{"image":"stgregistry.suse.com/rancher/rke2-upgrade:v1.37.3-rc2-rke2r1",
+	   "containerStatuses":[{"image":"registry.example.com/rancher/rke2-upgrade:v1.37.3-rc2-rke2r1",
 	     "state":{"waiting":{"reason":"ImagePullBackOff","message":"Back-off pulling image"}}}]}},
 	 {"metadata":{"name":"apply-rke2-worker-plan-on-n2"},"status":{
 	   "initContainerStatuses":[{"image":"rancher/kubectl:v1.37","state":{"waiting":{"reason":"PodInitializing"}}}]}}]}`
@@ -158,7 +158,7 @@ func TestImagePullFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"apply-rke2-master-plan-on-n1: stgregistry.suse.com/rancher/rke2-upgrade:v1.37.3-rc2-rke2r1: " +
+	want := []string{"apply-rke2-master-plan-on-n1: registry.example.com/rancher/rke2-upgrade:v1.37.3-rc2-rke2r1: " +
 		"ImagePullBackOff: Back-off pulling image"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("imagePullFailures = %q, want %q", got, want)

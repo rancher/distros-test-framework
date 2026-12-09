@@ -285,7 +285,7 @@ Every suite flag can also be set in `config/.env`; a flag given on the command l
 | `RUN_SNAPSHOT` | `-runSnapshot` | default `true`; takes an etcd snapshot of the provisioned custom cluster and restores it (needs `RUN_PROVISION`). `false` skips only those two specs: the case set is reported on the specs that ran, so post-release case 216 covers KDM load, the create dropdown and provisioning, and RC case 176 (snapshot/restore only) isn't reported. The GA post-release jobs default it to `false` |
 | `RUN_REBOOT` | `-runReboot` | default `true`; runs last: waits until Rancher's charts are deployed with no `helm-operation` running for 3 minutes (a reboot mid-upgrade leaves a release `pending-upgrade`, which Rancher never retries), reboots every host cluster node, then checks the nodes, Rancher, its webhook and charts, and the custom and imported clusters come back. `false` skips the step; Qase install case 171 (rc) / 281 (postrelease) includes it, so that case is then not reported |
 | `RELEASE_CHECKS` | `-releaseChecks` | default `true`; runs [`scripts/release_checks.sh`](release-checks.md) `-v <INSTALL_VERSION>` before any infrastructure is created and stops the run if a build is missing (GitHub assets, Docker Hub images, and `rke2-runtime`, `system-agent-installer-*` and `*-upgrade` in the Prime registry). For rke2 hosts that install from RPMs (RHEL family, SLES 16, or `INSTALL_METHOD=rpm`), it also verifies the signed RPM repository the installer reads for `NODE_OS`/`ARCH` and the rke2 RPMs in it (`RPM_TARGETS`). `false` skips it |
-| `PRIME_RC_REGISTRY` | (env only) | optional `docker://<host>/<namespace>` override of the registry an RC is checked in. Empty (the JJB default) keeps `release_checks.sh`'s staging registry `docker://stgregistry.suse.com/rancher`; the Jenkinsfile forwards it only when set. A GA version (post-release) is checked in `registry.rancher.com` |
+| `PRIME_RC_REGISTRY` | (env only) | `docker://<host>/<namespace>` of the private registry an RC is checked in; required for an RC with `RELEASE_CHECKS=true`, set in the private job definition. The Jenkinsfile forwards it when set. A GA version (post-release) is checked in `registry.rancher.com` |
 | `QASE_CASE_SET` | `-qaseCaseSet` | `rc` (default) or `postrelease`; which Qase cases are reported to `QASE_RUN_IDS` |
 
 With `DESTROY=false` the run leaves Rancher up for manual checks. It revokes its own API token, sets the admin account to "must change password", and writes `artifacts/rancherday1/rancher-access.txt` (mode 0600). That file holds the Rancher URL, the admin login and the kept downstream EC2 instance IDs; logs show only its path. Your first UI login with that password makes you choose a new one. Leave the chart's `bootstrapPassword` unset to get a random admin password.
@@ -304,7 +304,7 @@ OPTIONAL_FILES=/etc/rancher/rke2/custom-psa.yaml,https://gist.githubusercontent.
 CHARTS_VERSION=2.14.8-5739c20-head
 CHARTS_REPO_NAME=optimus
 CHARTS_REPO_URL=https://charts.optimus.rancher.io/server-charts/latest
-CHARTS_ARGS=bootstrapPassword=admin,rancherImage=stgregistry.suse.com/rancher/rancher
+CHARTS_ARGS=bootstrapPassword=admin,rancherImage=<registry-host>/rancher/rancher
 CERT_MANAGER_VERSION=v1.21.3
 KDM_SOURCE=https://github.com/rancher/kontainer-driver-metadata/pull/2249
 VERSIONS=v1.35.11-rc1+rke2r1
