@@ -519,12 +519,7 @@ func (r *RancherDay1) prepareStandaloneNode(t *day1Target, ip, kind string, owne
 
 // fetchOptionalFile downloads one OPTIONAL_FILES entry, already validated by rancher.ParseOptionalFiles.
 func fetchOptionalFile(ip string, f *rancher.OptionalFile) error {
-	dest := resources.ShellQuote(f.Dest)
-	cmd := "sudo mkdir -p " + resources.ShellQuote(filepath.Dir(f.Dest)) +
-		" && sudo curl -sfL --retry 3 -o " + dest + " " + resources.ShellQuote(f.URL) + " && sudo chmod 644 " + dest
-	if f.SHA256 != "" {
-		cmd += " && echo " + resources.ShellQuote(f.SHA256+"  "+f.Dest) + " | sudo sha256sum -c -"
-	}
+	cmd := optionalFileCmd(f)
 	out, err := onNode(ip, cmd, 2*time.Minute)
 	logCommand("Fetch optional file "+f.Dest+" on "+ip, cmd, out, err)
 	if err != nil {
@@ -532,6 +527,19 @@ func fetchOptionalFile(ip string, f *rancher.OptionalFile) error {
 	}
 
 	return nil
+}
+
+// optionalFileCmd keeps every redirect on HTTPS, because the sha256 check is optional.
+func optionalFileCmd(f *rancher.OptionalFile) string {
+	dest := resources.ShellQuote(f.Dest)
+	cmd := "sudo mkdir -p " + resources.ShellQuote(filepath.Dir(f.Dest)) +
+		" && sudo curl -sfL --proto =https --proto-redir =https --retry 3 -o " + dest + " " +
+		resources.ShellQuote(f.URL) + " && sudo chmod 644 " + dest
+	if f.SHA256 != "" {
+		cmd += " && echo " + resources.ShellQuote(f.SHA256+"  "+f.Dest) + " | sudo sha256sum -c -"
+	}
+
+	return cmd
 }
 
 // writeProductConfig writes /etc/rancher/<product>/config.yaml over stdin so the join token stays off
