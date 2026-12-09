@@ -197,10 +197,10 @@ func (g *gitHub) prFileNames(ctx context.Context, repo string, pr int) (names []
 const milestonesQuery = `query($owner: String!, $name: String!, $q: String!) { repository(owner: $owner, name: $name) {
   milestones(first: 20, query: $q, states: [OPEN, CLOSED]) { nodes { number title dueOn } } } }`
 
-const milestoneIssuesQuery = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
-  repository(owner: $owner, name: $name) { milestone(number: $number) {
-    issues(first: 100, after: $after, states: OPEN) { pageInfo { hasNextPage endCursor }
-      nodes { number title ` + boardStatus + ` } } } } }`
+const milestoneIssuesQuery = `query($owner: String!, $name: String!, $number: Int!, $after: String,
+  $states: [IssueState!]) { repository(owner: $owner, name: $name) { milestone(number: $number) {
+    issues(first: 100, after: $after, states: $states) { pageInfo { hasNextPage endCursor }
+      nodes { number title state ` + boardStatus + ` } } } } }`
 
 type milestoneNode struct {
 	Number int        `json:"number"`
@@ -222,7 +222,7 @@ func (g *gitHub) releaseCycle(ctx context.Context, repo, version string) (milest
 		return "", nil, cycleErr
 	}
 
-	open, issuesErr := g.milestoneIssues(ctx, repo, cycle.Number)
+	open, issuesErr := g.milestoneIssues(ctx, repo, cycle.Number, true)
 	if issuesErr != nil {
 		return "", nil, fmt.Errorf("issues of %q: %w", cycleTitle, issuesErr)
 	}
@@ -254,11 +254,15 @@ func (g *gitHub) milestone(ctx context.Context, repo, title string) (*milestoneN
 	return nil, nil
 }
 
-// milestoneIssues pages through every open issue of a milestone.
-func (g *gitHub) milestoneIssues(ctx context.Context, repo string, number int) ([]IssueState, error) {
+// milestoneIssues pages through every issue of a milestone, only the open ones when openOnly.
+func (g *gitHub) milestoneIssues(ctx context.Context, repo string, number int, openOnly bool) ([]IssueState, error) {
 	owner, name, _ := strings.Cut(repo, "/")
+	var states any
+	if openOnly {
+		states = []string{"OPEN"}
+	}
 
-	var open []IssueState
+	var issues []IssueState
 	after := ""
 	for {
 		var out struct {
@@ -269,24 +273,49 @@ func (g *gitHub) milestoneIssues(ctx context.Context, repo string, number int) (
 						Nodes    []struct {
 							Number int        `json:"number"`
 							Title  string     `json:"title"`
+							State  string     `json:"state"`
 							Board  boardItems `json:"projectItems"`
 						} `json:"nodes"`
 					} `json:"issues"`
 				} `json:"milestone"`
 			} `json:"repository"`
 		}
-		vars := map[string]any{"owner": owner, "name": name, "number": number, "after": nullable(after)}
+		vars := map[string]any{"owner": owner, "name": name, "number": number, "after": nullable(after), "states": states}
 		if queryErr := g.graphql(ctx, milestoneIssuesQuery, vars, &out); queryErr != nil {
 			return nil, queryErr
 		}
 
-		issues := out.Repository.Milestone.Issues
-		for _, i := range issues.Nodes {
-			open = append(open, IssueState{Repo: repo, Number: i.Number, Title: i.Title, Status: i.Board.status(repo)})
+		page := out.Repository.Milestone.Issues
+		for _, i := range page.Nodes {
+			issues = append(issues, IssueState{
+				Repo: repo, Number: i.Number, Title: i.Title, Closed: i.State == "CLOSED", Status: i.Board.status(repo),
+			})
 		}
-		if !issues.PageInfo.HasNextPage {
-			return open, nil
+		if !page.PageInfo.HasNextPage {
+			return issues, nil
 		}
-		after = issues.PageInfo.EndCursor
+		after = page.PageInfo.EndCursor
 	}
+}
+
+// timelinePulls are the pull requests of repo that reference, close or connect issue or pull request n.
+func (g *gitHub) timelinePulls(ctx context.Context, repo string, n int) ([]PullState, error) {
+	nodes, nodesErr := g.issueTimelinePRs(ctx, repo, n)
+	if nodesErr != nil {
+		return nil, nodesErr
+	}
+
+	var pulls []PullState
+	for _, node := range nodes {
+		p := node.Source
+		if p == nil {
+			p = node.Subject
+		}
+		if p == nil || p.Number == 0 || p.Repository.NameWithOwner != repo {
+			continue
+		}
+		pulls = appendPull(pulls, PullState{Number: p.Number, State: p.State, Base: p.BaseRefName})
+	}
+
+	return pulls, nil
 }

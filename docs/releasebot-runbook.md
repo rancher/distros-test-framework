@@ -116,6 +116,9 @@ commit").
   ```
   rb commits v1.37.2-rc2+k3s1 v1.37.2-rc2+rke2r1
   ```
+  Any day, `rb commits` without tags lists this month's "YYYY-MM Release Cycle" milestone: each
+  open issue's board status and PRs, and each backport with its PRs to its branch. `rb commits 2026-11`
+  (or `11`, `nov`) lists another month.
 
 ## 4. Release day
 

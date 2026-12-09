@@ -11,6 +11,9 @@ usage() {
 	cat >&2 <<'EOF'
 usage: rb dry-run <rc-tag>... [baler]                the release plan: triggers nothing
        rb run <rc-tag>... [baler]                    run the release
+       rb commits [<month>]                          the month's release cycle (default: this one, or
+                                                     2026-11, 11, nov): each issue's board status and
+                                                     PRs, its backports and their PRs; reads GitHub only
        rb commits <rc-tag>...                        every change since the previous GA has an issue in
                                                      To Test or Done (Qase K3SRKE2-177); reads GitHub only
        rb resume                                     carry on a paused or stopped release run
@@ -118,9 +121,6 @@ dry-run | run)
 		-triage-local -triage-manifest "$D/triage-skill.sha256"
 	;;
 commits)
-	if [ $# -eq 0 ]; then
-		usage
-	fi
 	with_credentials "$D/releasebot" -commit-issues -message "$*"
 	;;
 resume)

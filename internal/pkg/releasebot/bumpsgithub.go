@@ -92,14 +92,16 @@ func (g *gitHub) ToTestIssues(ctx context.Context, org string, number int) ([]pr
 	}
 }
 
+const timelinePRsFields = `timelineItems(first: 100, after: $after, itemTypes: [CROSS_REFERENCED_EVENT, CONNECTED_EVENT]) {
+  pageInfo { hasNextPage endCursor } nodes {
+  ... on CrossReferencedEvent { source { ... on PullRequest { number state merged baseRefName
+    mergeCommit { oid } repository { nameWithOwner } } } }
+  ... on ConnectedEvent { subject { ... on PullRequest { number state merged baseRefName
+    mergeCommit { oid } repository { nameWithOwner } } } } } }`
+
 const issuePRsQuery = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
-  repository(owner: $owner, name: $name) { issue(number: $number) {
-    timelineItems(first: 100, after: $after, itemTypes: [CROSS_REFERENCED_EVENT, CONNECTED_EVENT]) {
-      pageInfo { hasNextPage endCursor } nodes {
-      ... on CrossReferencedEvent { source { ... on PullRequest { number merged baseRefName
-        mergeCommit { oid } repository { nameWithOwner } } } }
-      ... on ConnectedEvent { subject { ... on PullRequest { number merged baseRefName
-        mergeCommit { oid } repository { nameWithOwner } } } } } } } } }`
+  repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) {
+    ... on Issue { ` + timelinePRsFields + ` } ... on PullRequest { ` + timelinePRsFields + ` } } } }`
 
 const crossRefIssuesQuery = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) { issueOrPullRequest(number: $number) {
@@ -138,6 +140,11 @@ func (g *gitHub) BackportIssues(ctx context.Context, repo string, issue int) ([]
 		refs = append(refs, pr.Number)
 	}
 
+	return g.backportsReferencing(ctx, repo, refs, true)
+}
+
+// backportsReferencing are the backport issues of repo that reference any of refs; open: only open ones.
+func (g *gitHub) backportsReferencing(ctx context.Context, repo string, refs []int, open bool) ([]projectIssue, error) {
 	var backports []projectIssue
 	for _, n := range refs {
 		sources, sourcesErr := g.referencingIssues(ctx, repo, n)
@@ -147,8 +154,8 @@ func (g *gitHub) BackportIssues(ctx context.Context, repo string, issue int) ([]
 
 		for _, s := range sources {
 			seen := slices.ContainsFunc(backports, func(b projectIssue) bool { return b.Number == s.Number })
-			if s.Number == 0 || s.State != "OPEN" || s.Repository.NameWithOwner != repo || BranchOf(s.Title) == "" ||
-				seen {
+			if s.Number == 0 || (open && s.State != "OPEN") || s.Repository.NameWithOwner != repo ||
+				BranchOf(s.Title) == "" || seen {
 				continue
 			}
 			backports = append(backports, projectIssue{
@@ -271,6 +278,7 @@ func (g *gitHub) MergedPRs(ctx context.Context, repo string, number int) ([]Bump
 
 type timelinePR struct {
 	Number      int    `json:"number"`
+	State       string `json:"state"`
 	Merged      bool   `json:"merged"`
 	BaseRefName string `json:"baseRefName"`
 	MergeCommit *struct {
@@ -286,7 +294,8 @@ type timelinePRNode struct {
 	Subject *timelinePR `json:"subject"`
 }
 
-// issueTimelinePRs are the pull requests an issue's timeline references or connects, from every page.
+// issueTimelinePRs are the pull requests an issue's or pull request's timeline references or connects,
+// from every page.
 func (g *gitHub) issueTimelinePRs(ctx context.Context, repo string, number int) ([]timelinePRNode, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var nodes []timelinePRNode
@@ -298,7 +307,7 @@ func (g *gitHub) issueTimelinePRs(ctx context.Context, repo string, number int) 
 						PageInfo pageInfo         `json:"pageInfo"`
 						Nodes    []timelinePRNode `json:"nodes"`
 					} `json:"timelineItems"`
-				} `json:"issue"`
+				} `json:"issueOrPullRequest"`
 			} `json:"repository"`
 		}
 		vars := map[string]any{"owner": owner, "name": name, "number": number, "after": nullable(after)}

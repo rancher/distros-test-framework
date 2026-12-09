@@ -36,7 +36,7 @@ writes their results MDs (see "Bump issues").
 | CLI with dry-run (`cmd/releasebot`) | Done |
 | CLI execution from a laptop (v1): terminal commands, saved run and `-resume`, `-triage-local` | Done (`terminal.go`); first real run 2026-11-25 (2 K3s jobs on Mower, no workflows or Qase), interrupted and resumed without a second trigger |
 | Bump mode (`-bumps`): board issues, bump-only check, one job per branch, MDs, `-bumps-post` | Done (`bumps*.go`); dry-run checked against both boards, not yet run with `-dry-run=false` |
-| Commit check (`-commit-issues`, `rb commits`): every change since the previous GA has an issue in To Test or Done (Qase K3SRKE2-177), plus the release cycle's open issues | Done (`commitissues*.go`); checked against the 2026-11 RCs of both products |
+| Commit check (`-commit-issues`, `rb commits`): every change since the previous GA has an issue in To Test or Done (Qase K3SRKE2-177), plus the release cycle's open issues; without RC tags, the month's release cycle with each issue's backports and PRs | Done (`commitissues*.go`, `commitcycle.go`); checked against the 2026-11 RCs of both products and the 2026-11 and 2026-12 release cycles |
 | Run without Slack over SSH (`releasebot-run`, dry-run by default) | Done (`ops/releasebot/releasebot-run`, `releasebot-run@.service`); not yet run on the host |
 | Mower default, `baler` split for airgap + conformance | Done (`matrix.yaml`); **temporary** Mower default, see "Jenkins matrix" |
 | Unit tests | Done (`releasebot_test.go`: parsing, plan/order/prefix, Qase RC dedupe, Qase title/request-id matching/timeout, scheduler limits, transient and persistent query errors, lost trigger responses, canceled queue items, `dependsOn` release/block/validation, Jenkins trigger error classification over HTTP) |
@@ -859,6 +859,26 @@ at a time) and prints nothing until it is done. The MD at `~/releasebot/commit-i
 has the same with links, then the rest folded. A bundle
 lists what its description names: a fix the description lists but the diff left out (k3s#14904 in the
 2026-11 bundles) still shows as carried, so the check does not replace reading the bundle.
+
+Without RC tags, `rb commits [<month>]` (`-commit-issues -message '<month>'`) lists the "YYYY-MM
+Release Cycle" milestone of both repositories instead. The month is the current one (`-month`) unless
+the argument names another: `2026-11`, or `11`, `nov` or `november` of this year.
+
+- Only the milestone's open issues are listed, each with its QA board status and the PRs that link it,
+  except those closed without merging. A backport issue ("[Release-1.37] ...") is listed under its main
+  issue with the PRs to its branch: those that link the backport, the main issue or a fix PR the main
+  issue merged. The last case is how k3s's monthly bundles show up, since they link the fix PRs and
+  not the backports. Backports are found as in the bump mode; an open main issue shows its closed
+  backports too.
+- An open backport whose main issue is closed or in another milestone is listed under that issue,
+  which then shows only its open backports. "(other milestone)" marks an issue of another milestone. A
+  backport whose body leads to no main issue is listed on its own.
+- The count line gives the issues not closed, in To Test or in Done, and the open backports with no
+  merged or open PR to their branch. A PR that links neither the backport nor its main issue is not seen:
+  updatecli's chart PRs (rke2#11908 for #11836 in 2026-11) leave the backport with only the closed PR
+  they replaced.
+- It prints the list and writes it with links to `~/releasebot/commit-issues/<UTC time>.md`. A
+  repository without the milestone shows its error and the other one is still listed.
 
 ### Running without Slack
 

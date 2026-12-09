@@ -108,9 +108,15 @@ func PlanBumps(ctx context.Context, src bumpSource, cfg *BumpConfig, month strin
 	return plan, nil
 }
 
+// parentSource is what resolveParent reads.
+type parentSource interface {
+	ClosingIssue(ctx context.Context, repo string, pull int) (int, error)
+	IssueRef(ctx context.Context, repo string, n int) (title, body string, pull bool, err error)
+}
+
 // resolveParent is the main issue a backport's body leads to: a pull request is followed to the issue
 // it closes, and another backport (k3s#14753 names #14749) to its own main issue.
-func resolveParent(ctx context.Context, src bumpSource, repo, body string) (int, error) {
+func resolveParent(ctx context.Context, src parentSource, repo, body string) (int, error) {
 	issue, pull := ParentOf(body)
 	for range 3 {
 		if issue == 0 && pull > 0 {

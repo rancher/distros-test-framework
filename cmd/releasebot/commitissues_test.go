@@ -33,3 +33,20 @@ func TestReportCommitsKeepsAPartialReport(t *testing.T) {
 		t.Fatalf("md:\n%s", raw)
 	}
 }
+
+// rb commits names a month as 2026-12, 12, dec or december (of -month's year); empty is -month.
+func TestCycleMonth(t *testing.T) {
+	for arg, want := range map[string]string{
+		"": "2026-12", "2026-11": "2026-11", "11": "2026-11", "03": "2026-03", "Nov": "2026-11", "december": "2026-12",
+	} {
+		if got, err := cycleMonth(arg, "2026-12"); err != nil || got != want {
+			t.Errorf("cycleMonth(%q) = %q, %v; want %q", arg, got, err, want)
+		}
+	}
+
+	for _, bad := range []string{"13", "v1.37.3-rc1", "2026-13", "decemberx"} {
+		if _, err := cycleMonth(bad, "2026-12"); err == nil {
+			t.Errorf("cycleMonth(%q): no error", bad)
+		}
+	}
+}

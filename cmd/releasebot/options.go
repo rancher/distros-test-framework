@@ -73,14 +73,17 @@ func parseFlags() *options {
 	flag.StringVar(&o.bumpsProduct, "bumps-product", "", "bump mode: only this product's board (k3s or rke2; empty: both)")
 	flag.StringVar(&o.bumpsAccept, "bumps-accept", "",
 		"bump mode: backports (1,2) the captain has validated although their PR changes more than versions")
-	flag.StringVar(&o.month, "month", time.Now().Format("2006-01"), "bump mode: the release month the MDs are named after")
+	flag.StringVar(&o.month, "month", time.Now().Format("2006-01"),
+		"bump mode: the release month the MDs are named after; -commit-issues without RC tags: the release cycle to list")
 	flag.BoolVar(&o.resume, "resume", false,
 		"carry on the run a CLI execution saved (interrupted, killed or rebooted) instead of -message; with -dry-run=false")
 	flag.StringVar(&o.stateFile, "state-file", defaultStateFile(),
 		"where runs in progress survive restarts (the CLI keeps its run in cli-run.json next to it)")
 	flag.BoolVar(&o.validate, "validate", false, "load and check the -matrix file, then exit (used before deploying)")
 	flag.BoolVar(&o.commitIssues, "commit-issues", false,
-		"check every change since the previous GA of each RC of -message for an issue in To Test or Done (Qase K3SRKE2-177)")
+		"check every change since the previous GA of each RC of -message for an issue in To Test or Done "+
+			"(Qase K3SRKE2-177); without RC tags, list the release cycle milestone of the month -message names "+
+			"(-month when empty)")
 	triageFlags(&o)
 	flag.Parse()
 
