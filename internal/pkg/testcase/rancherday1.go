@@ -1119,7 +1119,10 @@ func (r *RancherDay1) readyDownstream(when string) map[string]string {
 		}
 	}
 	for name, id := range ids {
-		if status, _ := clusterReady(id); status != "True" {
+		var status string
+		Eventually(func() (err error) { status, err = clusterReady(id); return err }, "2m", "5s").
+			Should(Succeed(), "read %s Ready in rancher %s", name, when)
+		if status != "True" {
 			resources.LogLevel("warn", "%s is not Ready in rancher %s (Ready=%q); not checked after it", name, when, status)
 			delete(ids, name)
 		}
@@ -1128,7 +1131,8 @@ func (r *RancherDay1) readyDownstream(when string) map[string]string {
 	return ids
 }
 
-func clusterReady(id string) (string, error) {
+// clusterReady is a variable so tests can simulate a failing kubectl.
+var clusterReady = func(id string) (string, error) {
 	return rancherKubectl("get", "clusters.management.cattle.io", id,
 		"-o", `jsonpath={.status.conditions[?(@.type=="Ready")].status}`)
 }

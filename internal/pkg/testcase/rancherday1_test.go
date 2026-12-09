@@ -1,6 +1,7 @@
 package testcase
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -315,5 +316,31 @@ func TestNewTargetsNames(t *testing.T) {
 	}
 	if debugLabel(many[1].imported) != "import-1-36" || debugLabel(one[0].custom) != "custom" {
 		t.Errorf("debug labels %q %q", debugLabel(many[1].imported), debugLabel(one[0].custom))
+	}
+}
+
+func TestReadyDownstreamRetriesKubectlErrors(t *testing.T) {
+	gomega.RegisterTestingT(t)
+	orig := clusterReady
+	defer func() { clusterReady = orig }()
+	calls := map[string]int{}
+	clusterReady = func(id string) (string, error) {
+		calls[id]++
+		switch {
+		case id == "c-flaky" && calls[id] == 1:
+			return "", errors.New("connection refused")
+		case id == "c-broken":
+			return "False", nil
+		}
+
+		return "True", nil
+	}
+	r := &RancherDay1{targets: []*day1Target{
+		{custom: "custom-a", customID: "c-flaky", customReady: true},
+		{custom: "custom-b", customID: "c-broken", customReady: true},
+	}}
+	got := r.readyDownstream("before reboot")
+	if want := map[string]string{"custom-a": "c-flaky"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("readyDownstream = %v, want %v", got, want)
 	}
 }
