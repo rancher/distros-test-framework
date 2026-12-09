@@ -12,7 +12,7 @@ usage() {
 usage: rb dry-run <rc-tag>... [baler]                the release plan: triggers nothing
        rb run <rc-tag>... [baler]                    run the release
        rb commits [<month>]                          the month's release cycle (default: this one, or
-                                                     2026-11, 11, nov): each issue's board status and
+                                                     2026-11, 11, nov): each open issue's status and
                                                      PRs, its backports and their PRs; reads GitHub only
        rb commits <rc-tag>...                        every change since the previous GA has an issue in
                                                      To Test or Done (Qase K3SRKE2-177); reads GitHub only
