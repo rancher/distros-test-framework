@@ -513,6 +513,10 @@ func (g *gitHub) getJSON(ctx context.Context, path string, out any) (paged bool,
 
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 256))
+		if resp.StatusCode == http.StatusNotFound {
+			return false, fmt.Errorf("github %s: %w: %s", path, errGitHubNotFound, bytes.TrimSpace(msg))
+		}
+
 		return false, fmt.Errorf("github %s: %s: %s", path, resp.Status, bytes.TrimSpace(msg))
 	}
 	if decodeErr := json.NewDecoder(resp.Body).Decode(out); decodeErr != nil {
@@ -521,6 +525,9 @@ func (g *gitHub) getJSON(ctx context.Context, path string, out any) (paged bool,
 
 	return strings.Contains(resp.Header.Get("Link"), `rel="next"`), nil
 }
+
+// errGitHubNotFound: a GET answered 404, the same text as its status line.
+var errGitHubNotFound = errors.New("404 Not Found")
 
 // errGraphQLNotFound: the query names an object GitHub does not have (a wrong number, for example).
 var errGraphQLNotFound = errors.New("github graphql: not found")

@@ -721,7 +721,7 @@ $ ( set -a; . ~/.config/releasebot/releasebot.env; set +a
   Development (`rancher` project 31). A title starting with Bump, Update or Upgrade (after an
   optional `[Release-1.3x]`) is a bump; the other issues are listed and left alone. A backport
   belongs to the main issue its body names (an issue, or the pull request that closes it, and past
-  another backport it names: k3s#14753 names #14749), else to the main issue with the same title;
+  every backport it names, to the end of the chain: k3s#14753 names #14749), else to the main issue with the same title;
   one with neither goes to "needs a person". The backports of
   a To Test main issue are also found on GitHub (open `[Release-1.x]` issues referencing it or its
   pull request), in any column: the team often moves only the main issue, so its backports stay in
@@ -868,11 +868,17 @@ the argument names another: `2026-11`, or `11`, `nov` or `november` of this year
   except those closed without merging. A backport issue ("[Release-1.37] ...") is listed under its main
   issue with the PRs to its branch: those that link the backport, the main issue or a fix PR the main
   issue merged. The last case is how k3s's monthly bundles show up, since they link the fix PRs and
-  not the backports. Backports are found as in the bump mode; an open main issue shows its closed
-  backports too.
-- An open backport whose main issue is closed or in another milestone is listed under that issue,
-  which then shows only its open backports. "(other milestone)" marks an issue of another milestone. A
-  backport whose body leads to no main issue is listed on its own.
+  not the backports. Backports are found as in the bump mode, then through the issues that reference
+  a backport found, closed ones included, until no new one turns up; an open main issue shows its
+  closed backports too.
+- Each backport is listed once, under the main issue its body leads to, following each backport that
+  names another backport (k3s#14753 names #14749, which names #14747) to the end of the chain, with the
+  PRs to its branch that main issue carries. A PR two main issues share does not list the backport under both. A backport
+  whose body leads to no main issue, or names a number GitHub does not have, stays under the main
+  issue that found it, or is listed on its own. Any other failed lookup fails that repository's report.
+- An open backport whose main issue is closed or in another milestone is listed under that issue. A
+  closed main issue then shows only its open backports, and an open one of another milestone all of
+  them. "(other milestone)" marks an issue of another milestone.
 - The count line gives the issues not closed, in To Test or in Done, and the open backports with no
   merged or open PR to their branch. A PR that links neither the backport nor its main issue is not seen:
   updatecli's chart PRs (rke2#11908 for #11836 in 2026-11) leave the backport with only the closed PR

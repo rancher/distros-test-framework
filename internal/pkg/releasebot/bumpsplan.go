@@ -114,11 +114,12 @@ type parentSource interface {
 	IssueRef(ctx context.Context, repo string, n int) (title, body string, pull bool, err error)
 }
 
-// resolveParent is the main issue a backport's body leads to: a pull request is followed to the issue
-// it closes, and another backport (k3s#14753 names #14749) to its own main issue.
+// resolveParent is the main issue a backport's body leads to, through the PRs and backports it names (k3s#14753
+// names #14749) however long the chain; 0 when it leads nowhere or back to a number already passed.
 func resolveParent(ctx context.Context, src parentSource, repo, body string) (int, error) {
 	issue, pull := ParentOf(body)
-	for range 3 {
+	visited := map[int]bool{}
+	for {
 		if issue == 0 && pull > 0 {
 			closed, closingErr := src.ClosingIssue(ctx, repo, pull)
 			if closingErr != nil {
@@ -126,9 +127,10 @@ func resolveParent(ctx context.Context, src parentSource, repo, body string) (in
 			}
 			issue = closed
 		}
-		if issue == 0 {
+		if issue == 0 || visited[issue] {
 			return 0, nil
 		}
+		visited[issue] = true
 
 		title, next, isPull, refErr := src.IssueRef(ctx, repo, issue)
 		switch {
@@ -142,8 +144,6 @@ func resolveParent(ctx context.Context, src parentSource, repo, body string) (in
 			issue, pull = ParentOf(next)
 		}
 	}
-
-	return 0, nil
 }
 
 // classify sorts one issue into the plan: a bump (returned; listed for a person too when it has a

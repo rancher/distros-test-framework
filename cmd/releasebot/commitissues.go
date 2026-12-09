@@ -14,9 +14,8 @@ import (
 	"github.com/rancher/distros-test-framework/internal/pkg/releasebot"
 )
 
-// runCommitIssues runs the Qase K3SRKE2-177 check for the RC tags of -message: it prints each RC's gaps
-// and writes the MD under ~/releasebot/commit-issues. Without RC tags it lists the release cycle of the
-// month -message names (-month when empty) instead. It reads GitHub only.
+// runCommitIssues checks the RC tags of -message (Qase K3SRKE2-177), or without tags lists the release cycle of
+// the month it names (-month when empty); it prints the result, writes the MD and reads GitHub only.
 func runCommitIssues(o *options) error {
 	if o.messageFile != "" {
 		raw, readErr := os.ReadFile(o.messageFile)

@@ -1067,17 +1067,25 @@ func newerBumpSource() *fakeBumpSource {
 }
 
 // A backport's body may name another backport (k3s#14753 names #14749) or a pull request: the main
-// issue is the one they lead to.
+// issue is the one they lead to, however long the chain; two backports naming each other lead nowhere.
 func TestResolveParent(t *testing.T) {
 	src := &fakeBumpSource{
 		issues: map[string][]projectIssue{"k3s-io/6": {
 			{Repo: "k3s-io/k3s", Number: 14747, Title: "Bump x"},
 			{Repo: "k3s-io/k3s", Number: 14749, Title: "[Release-1.36] Bump x", Body: "Backport of #14747"},
+			{Repo: "k3s-io/k3s", Number: 14770, Title: "Deep"},
+			{Repo: "k3s-io/k3s", Number: 14771, Title: "[Release-1.37] Deep", Body: "* #14770"},
+			{Repo: "k3s-io/k3s", Number: 14772, Title: "[Release-1.36] Deep", Body: "* #14771"},
+			{Repo: "k3s-io/k3s", Number: 14773, Title: "[Release-1.35] Deep", Body: "* #14772"},
+			{Repo: "k3s-io/k3s", Number: 14774, Title: "[Release-1.34] Deep", Body: "* #14773"},
+			{Repo: "k3s-io/k3s", Number: 14780, Title: "[Release-1.37] Loop", Body: "* #14781"},
+			{Repo: "k3s-io/k3s", Number: 14781, Title: "[Release-1.36] Loop", Body: "* #14780"},
 		}},
 		pulls: map[int]bool{14761: true},
 	}
 	for body, want := range map[string]int{
 		"Backport of #14749": 14747, "Backport of #14747": 14747, "Fixed by #14761": 14760, "nothing": 0,
+		"* #14774": 14770, "* #14780": 0,
 	} {
 		if got, err := resolveParent(testContext(t), src, "k3s-io/k3s", body); err != nil || got != want {
 			t.Fatalf("resolveParent(%q) = %d, %v; want %d", body, got, err, want)

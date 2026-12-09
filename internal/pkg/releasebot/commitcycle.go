@@ -79,62 +79,60 @@ func cycleReport(ctx context.Context, src cycleSource, repo, title string) (Cycl
 		return CycleReport{}, fmt.Errorf("issues: %w", issuesErr)
 	}
 
-	w := &cycleWalk{src: src, repo: repo, listed: map[int]IssueState{}, walked: map[int]bool{}, placed: map[int]bool{}}
+	w := &cycleWalk{
+		src: src, repo: repo, listed: map[int]IssueState{}, mains: map[int]int{}, carried: map[int][]PullState{},
+		placed: map[int]bool{},
+	}
 	for _, i := range listed {
 		w.listed[i.Number] = i
 	}
 
 	// the closed issues only tell which backports are in this milestone
-	report := CycleReport{Repo: repo, Milestone: title}
 	for _, i := range listed {
 		if i.Closed || BranchOf(i.Title) != "" {
 			continue
 		}
-		main, mainErr := w.main(ctx, i.Number)
-		if mainErr != nil {
+		if mainErr := w.main(ctx, i.Number); mainErr != nil {
 			return CycleReport{}, mainErr
 		}
-		report.Issues = append(report.Issues, main)
 	}
 
-	// a backport whose main issue is in another milestone is listed under that issue
+	// a backport no main issue reached is listed under the one its body leads to
 	for _, i := range listed {
 		if i.Closed || BranchOf(i.Title) == "" || w.placed[i.Number] {
 			continue
 		}
-		issues, orphanErr := w.orphan(ctx, i.Number)
-		if orphanErr != nil {
+		if orphanErr := w.orphan(ctx, i.Number); orphanErr != nil {
 			return CycleReport{}, orphanErr
 		}
-		report.Issues = append(report.Issues, issues...)
 	}
 
-	return report, nil
+	return CycleReport{Repo: repo, Milestone: title, Issues: w.issues}, nil
 }
 
-// cycleWalk reads each issue once: listed are the milestone's, walked the main issues done, placed the
-// backports listed under one.
+// cycleWalk builds the report: issues in order, mains each main issue's index there and carried the PRs
+// its backports may get theirs from, placed the backports listed, so each one is listed once.
 type cycleWalk struct {
-	src    cycleSource
-	repo   string
-	listed map[int]IssueState
-	walked map[int]bool
-	placed map[int]bool
+	src     cycleSource
+	repo    string
+	listed  map[int]IssueState
+	issues  []CycleIssue
+	mains   map[int]int
+	carried map[int][]PullState
+	placed  map[int]bool
 }
 
-// main is an issue with its PRs and its backports, each with the PRs to its branch: a branch's PR may
-// link the backport, the main issue or a fix PR the main issue merged (k3s's monthly backport bundles).
-// A closed main issue, listed for an open backport, shows only its open backports.
-func (w *cycleWalk) main(ctx context.Context, n int) (CycleIssue, error) {
-	w.walked[n] = true
+// main lists an issue, its PRs and its backports with the PRs to their branch (linking the backport, the main
+// issue or a fix PR it merged: k3s bundles); a closed main issue shows only its open backports.
+func (w *cycleWalk) main(ctx context.Context, n int) error {
 	issue, issueErr := w.issue(ctx, n)
 	if issueErr != nil {
-		return CycleIssue{}, issueErr
+		return issueErr
 	}
 
 	pulls, pullsErr := w.src.timelinePulls(ctx, w.repo, n)
 	if pullsErr != nil {
-		return CycleIssue{}, fmt.Errorf("%s#%d: %w", w.repo, n, pullsErr)
+		return fmt.Errorf("%s#%d: %w", w.repo, n, pullsErr)
 	}
 	issue.Pulls = pulls
 
@@ -151,28 +149,92 @@ func (w *cycleWalk) main(ctx context.Context, n int) (CycleIssue, error) {
 
 		bundles, bundlesErr := w.src.timelinePulls(ctx, w.repo, p.Number)
 		if bundlesErr != nil {
-			return CycleIssue{}, fmt.Errorf("%s#%d: %w", w.repo, p.Number, bundlesErr)
+			return fmt.Errorf("%s#%d: %w", w.repo, p.Number, bundlesErr)
 		}
 		carried = append(carried, bundles...)
 	}
 
-	backports, backportsErr := w.src.backportsReferencing(ctx, w.repo, refs, issue.Closed)
+	backports, backportsErr := w.backportsOf(ctx, refs)
 	if backportsErr != nil {
-		return CycleIssue{}, backportsErr
+		return backportsErr
 	}
-	for _, b := range backports {
-		backport, backportErr := w.backport(ctx, b.Number, carried)
-		if backportErr != nil {
-			return CycleIssue{}, backportErr
+	w.mains[n], w.carried[n] = len(w.issues), carried
+	w.issues = append(w.issues, issue)
+	for i := range backports {
+		// a PR two main issues share leads to the backports of both: each goes to the one its body names
+		parent, parentErr := w.parentOf(ctx, backports[i].Number, backports[i].Body)
+		if parentErr != nil {
+			return parentErr
 		}
-		issue.Backports = append(issue.Backports, backport)
-	}
-	slices.SortFunc(issue.Backports, func(a, b CycleIssue) int { return strings.Compare(b.Branch, a.Branch) })
+		if (parent != 0 && parent != n) || w.placed[backports[i].Number] ||
+			(issue.Closed && backports[i].State != "OPEN") {
+			continue
+		}
 
-	return issue, nil
+		if attachErr := w.attach(ctx, n, backports[i].Number); attachErr != nil {
+			return attachErr
+		}
+	}
+
+	return nil
 }
 
-// backport is a backport issue with the PRs to its branch, its own and those carried from its main issue.
+// backportsOf are the backport issues that reference refs, then those that reference a backport found
+// (k3s#14753 names the backport #14749), each once and closed ones too: a chain runs through them.
+func (w *cycleWalk) backportsOf(ctx context.Context, refs []int) ([]projectIssue, error) {
+	seen := map[int]bool{}
+
+	var found []projectIssue
+	for len(refs) > 0 {
+		batch, batchErr := w.src.backportsReferencing(ctx, w.repo, refs, false)
+		if batchErr != nil {
+			return nil, batchErr
+		}
+
+		refs = nil
+		for _, b := range batch {
+			if seen[b.Number] {
+				continue
+			}
+			seen[b.Number] = true
+			found = append(found, b)
+			refs = append(refs, b.Number)
+		}
+	}
+
+	return found, nil
+}
+
+// parentOf is the main issue a backport's body leads to, 0 when it leads nowhere or to a number GitHub
+// does not have; any other failure is an error.
+func (w *cycleWalk) parentOf(ctx context.Context, n int, body string) (int, error) {
+	parent, parentErr := resolveParent(ctx, w.src, w.repo, body)
+	if errors.Is(parentErr, errGitHubNotFound) || errors.Is(parentErr, errGraphQLNotFound) {
+		return 0, nil
+	}
+	if parentErr != nil {
+		return 0, fmt.Errorf("main issue of %s#%d: %w", w.repo, n, parentErr)
+	}
+
+	return parent, nil
+}
+
+// attach lists backport n under main issue main with the PRs to its branch, its own and those carried from
+// the main issue.
+func (w *cycleWalk) attach(ctx context.Context, main, n int) error {
+	backport, backportErr := w.backport(ctx, n, w.carried[main])
+	if backportErr != nil {
+		return backportErr
+	}
+
+	issue := &w.issues[w.mains[main]]
+	issue.Backports = append(issue.Backports, backport)
+	slices.SortFunc(issue.Backports, func(a, b CycleIssue) int { return strings.Compare(b.Branch, a.Branch) })
+
+	return nil
+}
+
+// backport is a backport issue with the PRs to its branch, its own and carried.
 func (w *cycleWalk) backport(ctx context.Context, n int, carried []PullState) (CycleIssue, error) {
 	w.placed[n] = true
 	issue, issueErr := w.issue(ctx, n)
@@ -195,36 +257,38 @@ func (w *cycleWalk) backport(ctx context.Context, n int, carried []PullState) (C
 	return issue, nil
 }
 
-// orphan lists a backport no main issue of the milestone has: under the main issue its body leads to,
-// or on its own when that leads nowhere or the main issue does not reference it back.
-func (w *cycleWalk) orphan(ctx context.Context, n int) ([]CycleIssue, error) {
+// orphan lists a backport no main issue reached (a chain: k3s#14753 names the backport #14749) under the
+// main issue its body leads to, with that issue's PRs, or on its own when the body leads nowhere.
+func (w *cycleWalk) orphan(ctx context.Context, n int) error {
 	_, body, _, refErr := w.src.IssueRef(ctx, w.repo, n)
 	if refErr != nil {
-		return nil, fmt.Errorf("%s#%d: %w", w.repo, n, refErr)
+		return fmt.Errorf("%s#%d: %w", w.repo, n, refErr)
 	}
 
-	parent, parentErr := resolveParent(ctx, w.src, w.repo, body)
+	parent, parentErr := w.parentOf(ctx, n, body)
 	if parentErr != nil {
-		return nil, fmt.Errorf("main issue of %s#%d: %w", w.repo, n, parentErr)
+		return parentErr
 	}
-
-	var issues []CycleIssue
-	if parent != 0 && !w.walked[parent] {
-		main, mainErr := w.main(ctx, parent)
-		if mainErr != nil {
-			return nil, mainErr
-		}
-		issues = append(issues, main)
-	}
-	if !w.placed[n] {
+	if parent == 0 {
 		alone, aloneErr := w.backport(ctx, n, nil)
 		if aloneErr != nil {
-			return nil, aloneErr
+			return aloneErr
 		}
-		issues = append(issues, alone)
+		w.issues = append(w.issues, alone)
+
+		return nil
 	}
 
-	return issues, nil
+	if _, walked := w.mains[parent]; !walked {
+		if mainErr := w.main(ctx, parent); mainErr != nil {
+			return mainErr
+		}
+	}
+	if w.placed[n] {
+		return nil
+	}
+
+	return w.attach(ctx, parent, n)
 }
 
 // issue is a milestone issue as listed, or one of another milestone read with its board status.
