@@ -110,10 +110,11 @@ func collectCaseIDs(pd *processedTestdata) []int64 {
 // createTestResult receives the the createResultRequest and sends the request to create a test result in Qase.
 func (c Client) createTestResult(ctx context.Context, req *createResultRequest) error {
 	qaseRequest := qaseclient.ResultCreate{
-		CaseId:  req.caseID,
-		Status:  req.status,
-		Time:    req.time,
-		Comment: req.comment,
+		CaseId:      req.caseID,
+		Status:      req.status,
+		Time:        req.time,
+		Comment:     req.comment,
+		Attachments: req.attachments,
 	}
 
 	create := c.QaseAPI.ResultsAPI.CreateResult(ctx, req.projectID, req.runID).ResultCreate(qaseRequest)
@@ -123,7 +124,7 @@ func (c Client) createTestResult(ctx context.Context, req *createResultRequest) 
 	}
 
 	resources.LogLevel("info", "Test result created: %t for project: %s run: %d case: %d",
-		res.GetStatus(), req.projectID, req.runID, &req.caseID)
+		res.GetStatus(), req.projectID, req.runID, *req.caseID)
 
 	return nil
 }

@@ -79,3 +79,23 @@ func TestRunCommandHostNoDeadline(t *testing.T) {
 		t.Fatalf("RunCommandHost failed: %v %q", err, out)
 	}
 }
+
+func TestRunHostArgsCombinedContextKeepsStdoutOnFailure(t *testing.T) {
+	out, err := RunHostArgsCombinedContext(context.Background(), "sh", "-c", "echo FAIL: missing; echo warn 1>&2; exit 3")
+	if err == nil {
+		t.Fatal("expected an error from exit 3")
+	}
+	if !strings.Contains(out, "FAIL: missing") || !strings.Contains(out, "warn") {
+		t.Errorf("output lost: %q", out)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	start := time.Now()
+	if _, err = RunHostArgsCombinedContext(ctx, "sh", "-c", "sleep 60 & wait"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("expected deadline error, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
+		t.Errorf("command outlived its context: %s", elapsed)
+	}
+}

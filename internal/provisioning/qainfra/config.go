@@ -436,6 +436,9 @@ func buildClusterConfig(config *driver.InfraConfig) error {
 	config.Cluster.NumAgents = len(agentIPs)
 	config.Cluster.NumWinAgents = len(winAgentIPs)
 	config.Cluster.Status = "cluster created"
+	if dir := config.InfraProvisioner.RunDir; dir != "" {
+		config.Cluster.Aws.TrackedInstancesFile = extraInstancesPath(dir)
+	}
 
 	if err := applyBastion(config, data); err != nil {
 		return err

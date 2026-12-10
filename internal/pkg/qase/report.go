@@ -49,12 +49,13 @@ type Failures struct {
 
 // createResultRequest is the struct used to create a test result in Qase.
 type createResultRequest struct {
-	projectID string
-	status    string
-	runID     int32
-	caseID    *int64
-	time      qaseclient.NullableInt64
-	comment   qaseclient.NullableString
+	projectID   string
+	status      string
+	runID       int32
+	caseID      *int64
+	time        qaseclient.NullableInt64
+	comment     qaseclient.NullableString
+	attachments []string // Qase hashes of uploaded files
 }
 
 func (c Client) ReportE2ETestRun(fileName, product, ciArch string) (int32, error) {
