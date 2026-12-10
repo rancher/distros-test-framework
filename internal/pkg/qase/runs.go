@@ -8,18 +8,28 @@ import (
 	qaseclient "github.com/qase-tms/qase-go/qase-api-client"
 )
 
-// SearchRuns lists up to 100 runs of the project whose title matches search.
+// SearchRuns lists the runs of the project whose title matches search.
 // ctx controls cancellation; authentication comes from the client.
 func (c Client) SearchRuns(ctx context.Context, search string) ([]qaseclient.Run, error) {
 	authCtx := context.WithValue(ctx, qaseclient.ContextAPIKeys, c.Ctx.Value(qaseclient.ContextAPIKeys))
 
-	list, res, err := c.QaseAPI.RunsAPI.GetRuns(authCtx, projectID).Search(search).Limit(100).Execute()
-	if err != nil {
-		return nil, fmt.Errorf("failed to search runs: %w, response: %v", err, res)
+	const pageSize = 100
+	var runs []qaseclient.Run
+	for offset := int32(0); ; offset += pageSize {
+		list, _, err := c.QaseAPI.RunsAPI.GetRuns(authCtx, projectID).Search(search).Limit(pageSize).Offset(offset).Execute()
+		if err != nil {
+			return nil, fmt.Errorf("search Qase runs at offset %d: %w", offset, err)
+		}
+		if list == nil || !list.GetStatus() || !list.HasResult() {
+			return nil, errors.New("failed to search runs: invalid Qase result")
+		}
+		page := list.GetResult().Entities
+		if page == nil {
+			return nil, errors.New("failed to search runs: missing Qase entities")
+		}
+		runs = append(runs, page...)
+		if len(page) < pageSize {
+			return runs, nil
+		}
 	}
-	if list == nil || !list.GetStatus() {
-		return nil, errors.New("failed to search runs: status false")
-	}
-
-	return list.GetResult().Entities, nil
 }
