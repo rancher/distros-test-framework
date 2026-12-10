@@ -505,26 +505,34 @@ var _ = ReportAfterSuite("Rancher Day-1 Operations Test Suite", func(report Repo
 	}
 })
 
-// writeEvidence indexes the screenshots in a KDM issue's order: create dropdowns, imported edit
-// dropdowns, then the cluster list after the last step.
+// writeEvidence writes the KDM issue comment, its sections in the order the manual validations use.
 func writeEvidence(specs types.SpecReports) {
-	var kdm, final []string
-	for _, spec := range []string{specCreateDropdown, specImportDropdown} {
+	each := func(names ...string) []string {
+		var out []string
 		for _, t := range day1Targets {
-			kdm = append(kdm, forVersion(spec, t.Version))
+			for _, n := range names {
+				out = append(out, forVersion(n, t.Version))
+			}
 		}
+		return out
 	}
-	for _, t := range day1Targets {
-		final = append(final, forVersion(specProvision, t.Version), forVersion(specRestore, t.Version),
-			forVersion(specUpgrade, t.Version))
+	sections := []testcase.EvidenceSection{
+		{Title: "Rancher install", Specs: []string{specConnect}},
+		{Title: "Check KDM", Specs: each(specCreateDropdown, specImportDropdown)},
+		{Title: "Provisioning Clusters, take and restore snapshots", Specs: each(specProvision, specSnapshot, specRestore)},
+		{Title: "Import and Upgrade", Specs: each(specImport, specUpgrade)},
+		{Title: "Final cluster list after the host reboot", Specs: []string{specReboot}},
 	}
-	final = append(final, specReboot)
-	path, err := day1.WriteEvidence(specs, kdm, final)
+	heading := strings.ToUpper(cfg.Product)
+	if qaseCaseSet == "postrelease" {
+		heading += " POST RELEASE"
+	}
+	path, err := day1.WriteEvidence(specs, heading, sections)
 	if err != nil {
-		resources.LogLevel("warn", "write the screenshot index: %v", err)
+		resources.LogLevel("warn", "write the KDM evidence: %v", err)
 		return
 	}
-	resources.LogLevel("info", "Screenshot index: %s", path)
+	resources.LogLevel("info", "KDM evidence and issue comment: %s", path)
 }
 
 var _ = AfterSuite(func() {

@@ -12,7 +12,7 @@ import (
 )
 
 func evidenceSpec(name string, state types.SpecState, paths ...string) types.SpecReport {
-	r := types.SpecReport{LeafNodeText: name, State: state}
+	r := types.SpecReport{LeafNodeText: name, LeafNodeType: types.NodeTypeIt, State: state}
 	for _, p := range paths {
 		r.ReportEntries = append(r.ReportEntries,
 			types.ReportEntry{Name: qase.ScreenshotEntry, Value: types.WrapEntryValue(p)})
@@ -21,57 +21,97 @@ func evidenceSpec(name string, state types.SpecState, paths ...string) types.Spe
 	return r
 }
 
-func TestWriteEvidence(t *testing.T) {
+func evidenceRun(t *testing.T, specs []types.SpecReport) string {
+	t.Helper()
 	dir := t.TempDir()
-	shot := func(n string) string { return filepath.Join(dir, "screenshots", n) }
-	specs := types.SpecReports{
-		evidenceSpec("connect", types.SpecStatePassed, shot("01-rancher-logged-in.png")),
-		evidenceSpec("create for v2", types.SpecStatePassed,
-			shot("02-create-dropdown-v2.png"), shot("03-create-cni-v2.png")),
-		evidenceSpec("provision for v2", types.SpecStatePassed, shot("04-custom-provisioned-v2.png")),
-		evidenceSpec("import dropdown for v2", types.SpecStateFailed, shot("05-import-upgrade-dropdown-v2.png")),
-		evidenceSpec("upgrade for v2", types.SpecStateSkipped),
-		evidenceSpec("reboot", types.SpecStatePassed, shot("06-rancher-after-host-reboot.png")),
+	for i := range specs {
+		entries := specs[i].ReportEntries
+		for j := range entries {
+			entries[j].Value = types.WrapEntryValue(filepath.Join(dir, "screenshots", entries[j].StringRepresentation()))
+		}
 	}
-	// Failure screenshots go to Qase, not into the KDM index.
-	specs[3].ReportEntries = append(specs[3].ReportEntries, types.ReportEntry{
-		Name: qase.FailureScreenshotEntry, Value: types.WrapEntryValue(shot("07-FAILED-import-clusters.png")),
+	r := &RancherDay1{artifactsDir: dir, rancherVersion: "v2.16.2", RancherDay1Config: RancherDay1Config{
+		Product: "rke2", Version: "v1.37.3-rc1+rke2r1", DataURL: "https://example.com/data.json",
+		KDMSource: "https://github.com/rancher/kontainer-driver-metadata/pull/1", KDMBranch: "dev-v2.16",
+		RunImport: true, Targets: []Target{{Version: "v1.37.3-rc1+rke2r1", PreviousVersion: "v1.37.2+rke2r1"}},
+	}}
+	path, err := r.WriteEvidence(specs, "RKE2", []EvidenceSection{
+		{Title: "Check KDM", Specs: []string{"create", "edit dropdown"}},
+		{Title: "Import and Upgrade", Specs: []string{"import", "upgrade"}},
+		{Title: "Final cluster list after the host reboot", Specs: []string{"reboot"}},
 	})
-	r := &RancherDay1{artifactsDir: dir}
-	path, err := r.WriteEvidence(specs, []string{"create for v2", "create for v3", "import dropdown for v2"},
-		[]string{"provision for v2", "upgrade for v2", "reboot"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if filepath.Base(path) != "kdm-evidence.md" {
+		t.Errorf("path = %s", path)
 	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := string(b)
-	for _, want := range []string{
-		"1. `screenshots/02-create-dropdown-v2.png`: create for v2 (passed)\n" +
-			"2. `screenshots/03-create-cni-v2.png`: create for v2 (passed)\n" +
-			"3. `screenshots/05-import-upgrade-dropdown-v2.png`: import dropdown for v2 (failed)\n" +
-			"4. Final cluster list: `screenshots/06-rancher-after-host-reboot.png`: reboot (passed)\n",
-		"| `screenshots/01-rancher-logged-in.png` | connect | passed |",
-		"| `screenshots/04-custom-provisioned-v2.png` | provision for v2 | passed |",
-	} {
-		if !strings.Contains(got, want) {
-			t.Errorf("index lacks %q:\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, "FAILED") {
-		t.Errorf("index lists a failure screenshot:\n%s", got)
-	}
-	if filepath.Base(path) != "kdm-evidence.md" {
-		t.Errorf("path = %s", path)
+
+	return string(b)
+}
+
+func passingRun() []types.SpecReport {
+	return []types.SpecReport{
+		evidenceSpec("create", types.SpecStatePassed, "02-create.png", "03-create-cni.png"),
+		evidenceSpec("edit dropdown", types.SpecStatePassed, "05-edit.png"),
+		evidenceSpec("snapshot", types.SpecStateSkipped), // deselected step
+		evidenceSpec("import", types.SpecStatePassed),    // no screenshot: left out of its section
+		evidenceSpec("upgrade", types.SpecStatePassed, "06-upgraded.png"),
+		evidenceSpec("reboot", types.SpecStatePassed, "07-after-reboot.png"),
+		{LeafNodeType: types.NodeTypeAfterSuite, State: types.SpecStateFailed}, // cleanup doesn't void evidence
 	}
 }
 
-func TestEvidenceIndexWithoutScreenshots(t *testing.T) {
-	got := evidenceIndex(types.SpecReports{evidenceSpec("create for v2", types.SpecStateSkipped)},
-		[]string{"create for v2"}, []string{"reboot"}, func(p string) string { return p })
-	if !strings.Contains(got, "No KDM screenshots were taken.") {
-		t.Fatalf("index:\n%s", got)
+func TestWriteEvidenceCommentOnPass(t *testing.T) {
+	got := evidenceRun(t, passingRun())
+	for _, want := range []string{
+		"# RKE2\n## Rancher v2.16.2 on v1.37.3-rc1+rke2r1\n",
+		"### KDM\nhttps://example.com/data.json\n\nKDM PR https://github.com/rancher/kontainer-driver-metadata/pull/1, " +
+			"base branch `dev-v2.16`.",
+		"- Rancher v2.16.2 on a rke2 v1.37.3-rc1+rke2r1 host cluster\n" +
+			"- v1.37.3-rc1+rke2r1 (imported cluster upgraded from v1.37.2+rke2r1)\n",
+		"### Tests performed\n\n- create\n- edit dropdown\n- import\n- upgrade\n- reboot\n",
+		"### Check KDM\n\n- create: `screenshots/02-create.png`, `screenshots/03-create-cni.png`\n" +
+			"- edit dropdown: `screenshots/05-edit.png`\n",
+		"### Import and Upgrade\n\n- upgrade: `screenshots/06-upgraded.png`\n",
+		"### Final cluster list after the host reboot\n\n- reboot: `screenshots/07-after-reboot.png`\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("comment lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "Do not post") || strings.Contains(got, "- snapshot") {
+		t.Errorf("passing run blocked or lists a skipped spec:\n%s", got)
+	}
+}
+
+func TestWriteEvidenceNoCommentOnFailure(t *testing.T) {
+	specs := passingRun()
+	specs[4].State = types.SpecStateFailed
+	specs[4].ReportEntries = append(specs[4].ReportEntries, types.ReportEntry{
+		Name: qase.FailureScreenshotEntry, Value: types.WrapEntryValue("08-FAILED-upgrade-page.png"),
+	})
+	got := evidenceRun(t, specs)
+	if !strings.Contains(got, "**Do not post this run to the KDM issue.** These did not pass:\n\n- upgrade (failed)") {
+		t.Errorf("failed run not blocked:\n%s", got)
+	}
+	for _, bad := range []string{"### Tests performed", "## Rancher", "FAILED"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("failed run contains %q:\n%s", bad, got)
+		}
+	}
+	if !strings.Contains(got, "| `screenshots/02-create.png` | create | passed |") {
+		t.Errorf("screenshot table missing:\n%s", got)
+	}
+}
+
+func TestWriteEvidenceNothingPassed(t *testing.T) {
+	got := evidenceRun(t, []types.SpecReport{evidenceSpec("create", types.SpecStateSkipped)})
+	if !strings.Contains(got, "no spec passed") {
+		t.Fatalf("evidence:\n%s", got)
 	}
 }

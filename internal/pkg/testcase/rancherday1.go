@@ -65,11 +65,12 @@ type RancherDay1 struct {
 	artifactsDir string
 	baseURL      string
 
-	api           *rancher.Client
-	browser       *ui.Browser
-	awsClient     *aws.Client
-	adminUser     string
-	adminPassword string
+	api            *rancher.Client
+	browser        *ui.Browser
+	awsClient      *aws.Client
+	adminUser      string
+	adminPassword  string
+	rancherVersion string // server-version setting, for the KDM issue comment
 
 	targets   []*day1Target
 	nodeIPs   map[string]string // node name -> public IP, for debug collection
@@ -116,6 +117,7 @@ func (r *RancherDay1) ConnectRancher() {
 	resources.LogLevel("info", "Cleared mustChangePassword on rancher admin user %s for the test session", r.adminUser)
 	v, verr := rancherKubectl("get", "settings.management.cattle.io", "server-version", "-o", "jsonpath={.value}")
 	if verr == nil {
+		r.rancherVersion = v
 		resources.LogLevel("info", "Rancher server-version %s at %s", v, r.baseURL)
 	}
 
