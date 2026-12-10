@@ -385,7 +385,7 @@ var qaseCaseSets = map[string]qase.CaseSpecs{
 		169: {specImport, specImportDropdown, specUpgrade},
 	},
 	"postrelease": {
-		// 281 install Rancher on the released version's cluster, then a host reboot.
+		// 281 "Rancher Prime: Install on a Cluster (Post-release)": host cluster, cert-manager, Rancher, host reboot.
 		281: {specStartUp, specNodes, specPods, specCertManager, specRancher, specConnect, specReboot},
 		// 216 provision a custom cluster on the released version, then etcd snapshot and restore.
 		216: {specLoadKDM, specCreateDropdown, specProvision, specSnapshot, specRestore},

@@ -256,7 +256,7 @@ With `-qaseCaseSet postrelease` (the post-release jobs), only two cases are repo
 
 | Case | Specs |
 |---|---|
-| 281 | host cluster build, node and pod checks, cert-manager, Rancher deploy and connect, host reboot |
+| 281 Rancher Prime: Install on a Cluster (Post-release) | host cluster build, node and pod checks, cert-manager, Rancher deploy and connect, host reboot |
 | 216 | KDM load, create dropdown, custom cluster provisioning, etcd snapshot and restore |
 
 A case that uses a deselected workflow's specs isn't reported, because it never ran.
