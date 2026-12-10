@@ -564,8 +564,36 @@ func (r *RancherDay1) writeProductConfig(ip, content string) error {
 func (r *RancherDay1) CheckImportUpgradeDropdown(i int) {
 	t := r.targets[i]
 	r.requireImport(t)
-	r.checkDropdown(clusterListPath+"/"+rancher.FleetNamespace+"/"+t.imported+"?mode=edit",
-		importedSelect, "import-upgrade", t.Version)
+	r.checkDropdownRetry(clusterListPath+"/"+rancher.FleetNamespace+"/"+t.imported+"?mode=edit",
+		importedSelect, "import-upgrade", t.Version, func(options []string) string {
+			return otherProductList(options, r.Product)
+		})
+}
+
+// otherProductList explains an imported cluster's version list that holds only the other product's versions
+// besides the current one. The edit page picks k3s or rke2 releases once, from the management cluster in the
+// browser store; on a fresh load that can still be missing, and it lists rke2 for a k3s cluster (archive 25).
+func otherProductList(options []string, product string) string {
+	own, other, otherName := "+k3s", "+rke2r", "rke2"
+	if product == "rke2" {
+		own, other, otherName = other, own, "k3s"
+	}
+	var mine, theirs int
+	for _, o := range options {
+		switch {
+		case strings.Contains(o, "(current)"):
+		case strings.Contains(o, own):
+			mine++
+		case strings.Contains(o, other):
+			theirs++
+		}
+	}
+	if mine > 0 || theirs == 0 {
+		return ""
+	}
+
+	return fmt.Sprintf("the dashboard listed %d %s versions for a %s cluster (it loaded before knowing the "+
+		"cluster's provider)", theirs, otherName, product)
 }
 
 // UpgradeImported waits for version i's imported cluster to reach the version under test; the first call

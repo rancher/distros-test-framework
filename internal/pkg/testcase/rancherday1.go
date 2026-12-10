@@ -552,9 +552,32 @@ func (r *RancherDay1) requireImportRun() {
 }
 
 func (r *RancherDay1) checkDropdown(path, selector, label, want string) {
-	Expect(r.browser.Open(path, "Kubernetes Version", 3*time.Minute)).To(Succeed())
-	options, err := r.browser.DropdownOptions(selector, want, time.Minute)
-	Expect(err).NotTo(HaveOccurred())
+	r.checkDropdownRetry(path, selector, label, want, nil)
+}
+
+// dropdownTries bounds the reloads for a dropdown read that hit a dashboard loading race.
+const dropdownTries = 3
+
+// checkDropdownRetry is checkDropdown, but when stale(options) is true the page loaded wrong data, so it
+// reloads and reads again, up to dropdownTries times; the screenshot and the assertion use the last read.
+func (r *RancherDay1) checkDropdownRetry(path, selector, label, want string, stale func([]string) string) {
+	var options []string
+	for attempt := 1; ; attempt++ {
+		Expect(r.browser.Open(path, "Kubernetes Version", 3*time.Minute)).To(Succeed())
+		var err error
+		options, err = r.browser.DropdownOptions(selector, want, time.Minute)
+		Expect(err).NotTo(HaveOccurred())
+		why := ""
+		if stale != nil {
+			why = stale(options)
+		}
+		if why == "" || attempt == dropdownTries {
+			break
+		}
+		resources.LogLevel("warn", "%s dropdown, try %d of %d: %s; reloading. Options: %v",
+			label, attempt, dropdownTries, why, options)
+		Expect(r.browser.CloseDropdown(10 * time.Second)).To(Succeed())
+	}
 	shot, err := r.browser.Screenshot(label + "-dropdown-" + want)
 	Expect(err).NotTo(HaveOccurred())
 	resources.LogLevel("info", "%s dropdown (%s): %v", label, shot, options)

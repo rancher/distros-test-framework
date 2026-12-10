@@ -344,3 +344,26 @@ func TestReadyDownstreamRetriesKubectlErrors(t *testing.T) {
 		t.Fatalf("readyDownstream = %v, want %v", got, want)
 	}
 }
+
+func TestOtherProductList(t *testing.T) {
+	// archive 25: Rancher 2.15, k3s cluster on v1.35.11 offered rke2 releases.
+	stale := []string{"v1.36.7+rke2r1", "v1.35.11+rke2r1", "v1.35.11+k3s1 (current) (deprecated)", "v1.34.13+rke2r1"}
+	if why := otherProductList(stale, "k3s"); !strings.Contains(why, "3 rke2 versions for a k3s cluster") {
+		t.Errorf("stale k3s list not detected: %q", why)
+	}
+	good := []string{"v1.36.8-rc1+k3s1", "v1.36.7+k3s1 (current)"}
+	if why := otherProductList(good, "k3s"); why != "" {
+		t.Errorf("a k3s list was flagged: %q", why)
+	}
+	// A list of the right product without the wanted version is a real failure, not a reload case.
+	missing := []string{"v1.36.7+k3s1 (current)", "v1.36.6+k3s1"}
+	if why := otherProductList(missing, "k3s"); why != "" {
+		t.Errorf("a k3s list missing the version must not be retried: %q", why)
+	}
+	if why := otherProductList([]string{"v1.36.7+k3s1", "v1.36.6+rke2r1 (current)"}, "rke2"); why == "" {
+		t.Error("stale rke2 list not detected")
+	}
+	if why := otherProductList([]string{"v1.36.6+rke2r1 (current)"}, "rke2"); why != "" {
+		t.Errorf("only the current version is not stale: %q", why)
+	}
+}
