@@ -126,7 +126,7 @@ func TestMain(m *testing.M) {
 	flag.BoolVar(&releaseChecks, "releaseChecks", true,
 		"run scripts/release_checks.sh for the version under test before creating infrastructure")
 	flag.StringVar(&qaseCaseSet, "qaseCaseSet", "rc",
-		"Qase cases to report with REPORT_TO_QASE=true: rc (169,171,173,176,195) or postrelease (216,281)")
+		"Qase cases reported to qaseRunIds: rc (169,171,173,176,195) or postrelease (216,281)")
 	flag.Parse()
 
 	cfg, err = config.AddEnv()
@@ -377,12 +377,12 @@ var qaseCaseSets = map[string]qase.CaseSpecs{
 		171: {specStartUp, specNodes, specPods, specCertManager, specRancher, specConnect, specReboot},
 		// 195 KDM PR against the Rancher line's branch.
 		195: {specKDMSource, specLoadKDM},
-		// 169 provision a custom cluster.
-		169: {specCreateDropdown, specProvision},
+		// 173 provision a custom cluster.
+		173: {specCreateDropdown, specProvision},
 		// 176 etcd snapshot and restore.
 		176: {specSnapshot, specRestore},
-		// 173 import a cluster and upgrade it through Rancher.
-		173: {specImport, specImportDropdown, specUpgrade},
+		// 169 import a cluster and upgrade it through Rancher.
+		169: {specImport, specImportDropdown, specUpgrade},
 	},
 	"postrelease": {
 		// 281 install Rancher on the released version's cluster, then a host reboot.

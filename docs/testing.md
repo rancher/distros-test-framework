@@ -248,9 +248,9 @@ Qase: with `QASE_RUN_IDS` set, the suite reports one result per case into each v
 |---|---|
 | 171 Install on a Cluster | host cluster build, node and pod checks, cert-manager, Rancher deploy and connect, host reboot |
 | 195 KDM PRs against their branches | KDM PR branch check, KDM load |
-| 169 | create dropdown, custom cluster provisioning |
+| 173 | create dropdown, custom cluster provisioning |
 | 176 | etcd snapshot, restore |
-| 173 | import, imported edit dropdown, upgrade |
+| 169 | import, imported edit dropdown, upgrade |
 
 With `-qaseCaseSet postrelease` (the post-release jobs), only two cases are reported:
 
