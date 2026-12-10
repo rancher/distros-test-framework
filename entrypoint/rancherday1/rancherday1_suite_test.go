@@ -23,6 +23,7 @@ import (
 	"github.com/rancher/distros-test-framework/internal/resources"
 
 	. "github.com/onsi/ginkgo/v2"
+	"github.com/onsi/ginkgo/v2/types"
 	. "github.com/onsi/gomega"
 )
 
@@ -485,6 +486,7 @@ func releaseVersions() string {
 
 // One suite covers several Qase cases, so results go per case instead of to QASE_TEST_CASE_ID.
 var _ = ReportAfterSuite("Rancher Day-1 Operations Test Suite", func(report Report) {
+	writeEvidence(report.SpecReports)
 	if len(qaseRuns) == 0 {
 		resources.LogLevel("info", "Qase reporting is off: QASE_RUN_IDS is empty")
 		return
@@ -502,6 +504,28 @@ var _ = ReportAfterSuite("Rancher Day-1 Operations Test Suite", func(report Repo
 		resources.LogLevel("error", "report rancherday1 results to Qase: %v", qerr)
 	}
 })
+
+// writeEvidence indexes the screenshots in a KDM issue's order: create dropdowns, imported edit
+// dropdowns, then the cluster list after the last step.
+func writeEvidence(specs types.SpecReports) {
+	var kdm, final []string
+	for _, spec := range []string{specCreateDropdown, specImportDropdown} {
+		for _, t := range day1Targets {
+			kdm = append(kdm, forVersion(spec, t.Version))
+		}
+	}
+	for _, t := range day1Targets {
+		final = append(final, forVersion(specProvision, t.Version), forVersion(specRestore, t.Version),
+			forVersion(specUpgrade, t.Version))
+	}
+	final = append(final, specReboot)
+	path, err := day1.WriteEvidence(specs, kdm, final)
+	if err != nil {
+		resources.LogLevel("warn", "write the screenshot index: %v", err)
+		return
+	}
+	resources.LogLevel("info", "Screenshot index: %s", path)
+}
 
 var _ = AfterSuite(func() {
 	day1.Cleanup(bool(flags.Destroy))

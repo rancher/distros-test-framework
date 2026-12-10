@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rancher/distros-test-framework/internal/pkg/aws"
+	"github.com/rancher/distros-test-framework/internal/pkg/qase"
 	"github.com/rancher/distros-test-framework/internal/pkg/rancher"
 	"github.com/rancher/distros-test-framework/internal/pkg/ui"
 	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
@@ -580,6 +581,7 @@ func (r *RancherDay1) checkDropdownRetry(path, selector, label, want string, sta
 	}
 	shot, err := r.browser.Screenshot(label + "-dropdown-" + want)
 	Expect(err).NotTo(HaveOccurred())
+	recordScreenshot(shot)
 	resources.LogLevel("info", "%s dropdown (%s): %v", label, shot, options)
 	// Reopening the same #basic URL doesn't reload, so a menu left open covers the next field.
 	Expect(r.browser.CloseDropdown(10 * time.Second)).To(Succeed())
@@ -590,7 +592,13 @@ func (r *RancherDay1) openAndShoot(path, waitText, name string) {
 	Expect(r.browser.Open(path, waitText, 3*time.Minute)).To(Succeed())
 	shot, err := r.browser.Screenshot(name)
 	Expect(err).NotTo(HaveOccurred())
+	recordScreenshot(shot)
 	resources.LogLevel("info", "Screenshot: %s", shot)
+}
+
+// recordScreenshot ties the evidence screenshot to the running spec, for Qase and kdm-evidence.md.
+func recordScreenshot(path string) {
+	AddReportEntry(qase.ScreenshotEntry, path, ReportEntryVisibilityNever)
 }
 
 func createRancherCluster(name, version, cni string) string {

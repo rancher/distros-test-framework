@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"sort"
 
 	"github.com/onsi/ginkgo/v2"
+	"github.com/onsi/ginkgo/v2/types"
 
 	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
 	"github.com/rancher/distros-test-framework/internal/resources"
@@ -92,9 +95,19 @@ func (c Client) SpecReportCaseResultsToRun(
 		return fmt.Errorf("invalid Qase run ID %d", runID)
 	}
 	tcs, _ := specReportToTestCase(report)
+	shots := make(map[string][]string, len(report.SpecReports))
+	for i := range report.SpecReports {
+		shots[report.SpecReports[i].LeafNodeText] = Screenshots(&report.SpecReports[i])
+	}
 	var errs []error
 	for _, req := range caseResults(cluster, tcs, cases, int32(runID), reportSummary) {
-		resources.LogLevel("info", "Qase run %d case %d: %s", runID, *req.caseID, req.status)
+		var paths []string
+		for _, spec := range cases[*req.caseID] {
+			paths = append(paths, shots[spec]...)
+		}
+		req.attachments = c.uploadScreenshots(ctx, paths)
+		resources.LogLevel("info", "Qase run %d case %d: %s, %d of %d screenshots attached",
+			runID, *req.caseID, req.status, len(req.attachments), len(paths))
 		if cerr := c.createTestResult(ctx, &req); cerr != nil {
 			errs = append(errs, fmt.Errorf("case %d: %w", *req.caseID, cerr))
 		}
@@ -148,4 +161,55 @@ func caseResults(
 	}
 
 	return reqs
+}
+
+// ScreenshotEntry names the Ginkgo report entry that holds a screenshot path the spec took as evidence.
+const ScreenshotEntry = "screenshot"
+
+// Screenshots returns the ScreenshotEntry paths of a spec, in the order it took them.
+func Screenshots(r *types.SpecReport) []string {
+	var paths []string
+	for i := range r.ReportEntries {
+		if r.ReportEntries[i].Name == ScreenshotEntry {
+			paths = append(paths, r.ReportEntries[i].StringRepresentation())
+		}
+	}
+
+	return paths
+}
+
+// uploadScreenshots returns the Qase hashes of the uploaded files. A failed upload is only logged,
+// so the result is still reported.
+func (c Client) uploadScreenshots(ctx context.Context, paths []string) []string {
+	var hashes []string
+	for _, p := range paths {
+		hash, err := c.uploadAttachment(ctx, p)
+		if err != nil {
+			resources.LogLevel("warn", "attach %s to the Qase result: %v", filepath.Base(p), err)
+			continue
+		}
+		hashes = append(hashes, hash)
+	}
+
+	return hashes
+}
+
+func (c Client) uploadAttachment(ctx context.Context, path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	res, httpRes, err := c.QaseAPI.AttachmentsAPI.UploadAttachment(ctx, projectID).File([]*os.File{f}).Execute()
+	if httpRes != nil {
+		defer httpRes.Body.Close()
+	}
+	if err != nil {
+		return "", fmt.Errorf("upload: %w", err)
+	}
+	if len(res.GetResult()) == 0 || res.GetResult()[0].GetHash() == "" {
+		return "", errors.New("upload returned no attachment hash")
+	}
+
+	return res.GetResult()[0].GetHash(), nil
 }

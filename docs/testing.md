@@ -228,6 +228,7 @@ Steps run with `ContinueOnFailure`: the import and its upgrade still run when a 
 
 Artifacts are written to `artifacts/rancherday1/`. Jenkins archives them as build artifacts, except `rancher-access.txt`, which holds the admin password: Jenkins deletes it instead of archiving it. On Jenkins, the admin password is therefore the job's `bootstrapPassword` chart arg, or, if that's unset, Rancher's `bootstrap-secret`.
 - `screenshots/NN-*.png`: the dropdowns, plus every cluster after each successful operation.
+- `kdm-evidence.md`: the screenshots in a KDM issue comment's order (create dropdowns, imported edit dropdowns, then the cluster list after the last step), followed by a table of every screenshot with the spec it proves and that spec's result.
 - `debug/NN/`: written per failed spec. It holds:
   - `spec.txt`: the failure message;
   - from the Rancher host cluster:
@@ -242,7 +243,7 @@ Artifacts are written to `artifacts/rancherday1/`. Jenkins archives them as buil
 The job log also records every command the workflow runs and its output (tail): settings changes, cluster manifests, node registration, standalone installs, the import, the snapshot/restore/upgrade patches, and the marker ConfigMap checks. Registration and join tokens are always shown as `<token>`/`<join-token>`. Long waits log the observed state (ready flag, Rancher version, each node's version, snapshot/restore phase) whenever it changes. When Rancher marks a snapshot or restore `Failed`, the spec fails at once, because a new request is needed to retry. The failure message then quotes the custom nodes' `rancher-system-agent` errors from the last hour.
 - `screenshots/NN-FAILED-<spec>-page.png` and `NN-FAILED-<spec>-clusters.png`, per failed spec. The first is the page the browser was on; it explains UI failures, but for API-driven steps it's whatever an earlier UI step left open. The second is a fresh Cluster Management list showing every cluster's state and version at the time of the failure.
 
-Qase: with `QASE_RUN_IDS` set, the suite reports one result per case into each version's run instead of one for `QASE_TEST_CASE_ID`. A case passes only when all of its specs pass. It fails when any of them fails, and it's `blocked` when none failed but some were skipped or never ran (a prerequisite failed). The mapping is `qaseCaseSets` in `rancherday1_suite_test.go`:
+Qase: with `QASE_RUN_IDS` set, the suite reports one result per case into each version's run instead of one for `QASE_TEST_CASE_ID`. Each result carries its specs' screenshots as Qase attachments; a file that fails to upload is logged and left out. A case passes only when all of its specs pass. It fails when any of them fails, and it's `blocked` when none failed but some were skipped or never ran (a prerequisite failed). The mapping is `qaseCaseSets` in `rancherday1_suite_test.go`:
 
 | Case | Specs |
 |---|---|
