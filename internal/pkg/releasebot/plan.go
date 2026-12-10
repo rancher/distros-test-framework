@@ -47,6 +47,9 @@ type JenkinsJob struct {
 
 const qaseRunPlaceholder = "{{QASE_RUN_ID}}"
 
+// qaseWorkflow creates the patch-validation runs (scripts/qase-patch-validation.sh).
+const qaseWorkflow = "qase-patch-validation-create.yaml"
+
 // Plan is everything a release request would do, in order.
 type Plan struct {
 	Request Request
@@ -364,9 +367,12 @@ func buildPlan(ctx context.Context, req Request, m *Matrix, now time.Time, reque
 	if len(rcs) > 0 {
 		p.Workflows = append(p.Workflows, workflowDispatch{
 			Repo:     m.DTFRepo,
-			Workflow: "qase-patch-validation-create.yaml",
+			Workflow: qaseWorkflow,
 			Ref:      m.DTFRef,
-			Inputs:   map[string]string{"rcs": strings.Join(rcs, ","), "request_id": requestID},
+			Gate:     true,
+			Inputs: map[string]string{
+				"rcs": strings.Join(rcs, ","), "request_id": requestID, "cycle": now.UTC().Format("January 2006"),
+			},
 		})
 		for _, product := range []string{"rke2", "k3s"} {
 			for _, rc := range rcs {

@@ -143,6 +143,7 @@ unit-tests:
 	@go test -race -count=1 ./internal/... ./cmd/...
 	@sh scripts/security_regression_test.sh
 	@sh scripts/release_checks_test.sh
+	@bash scripts/qase_patch_validation_test.sh
 	@bash scripts/compare_release_commits_test.sh
 	@bash ops/releasebot/setup_test.sh
 	@sh ops/releasebot/rb_test.sh

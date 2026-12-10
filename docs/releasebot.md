@@ -31,7 +31,7 @@ writes their results MDs (see "Bump issues").
 | Scheduler: shared per-controller `maxConcurrent`, phases per RC, `dependsOn` gates, reruns | Done (`scheduler.go`) |
 | Parity test of per-job parameters against the batch Jenkinsfiles; OS-validation children | Not done (see "Execution model") |
 | Failure triage + reruns | Done: every failure is triaged by the pinned skill through the broker (quick mode, no Jenkins tools, reuse per failure signature); a rerun is granted by the versioned transient rules and can be vetoed by the verdict; at most one; `retry`/`skip`/`triage` in the thread |
-| Qase run id → `QASE_RUN_ID` of every job | Done (`qase.go`); title and `search` lookup checked read-only against the real API |
+| Qase run id → `QASE_RUN_ID` of every job | Done (`qase.go`); title and `search` lookup checked read-only against the real API; runs the workflow created before the bot ran are used, not created again |
 | Job matrix | Five phases, smoke split, upgrade starts, jobs checked on Jenkins (`config/releasebot/matrix.yaml`) |
 | CLI with dry-run (`cmd/releasebot`) | Done |
 | CLI execution from a laptop (v1): terminal commands, saved run and `-resume`, `-triage-local` | Done (`terminal.go`); first real run 2026-11-25 (2 K3s jobs on Mower, no workflows or Qase), interrupted and resumed without a second trigger |
@@ -57,8 +57,8 @@ Output goes through `resources.LogLevel`: the plan, dispatches, job progress and
 `info`; warnings, query failures and non-SUCCESS results are `warn`; fatal errors are `error`.
 With `LOG_LEVEL=debug`, each job also logs its full expanded parameters.
 
-Real runs so far: one CLI run of a reduced matrix (two K3s jobs on Mower, `-skip-workflows`,
-`REPORT_TO_QASE=false`) on 2026-11-25. Nothing has been dispatched to GitHub or Qase yet.
+On the first laptop run, the captain used a reduced matrix (two K3s jobs on Mower, `-skip-workflows`,
+`REPORT_TO_QASE=false`) on 2026-11-25. That run exercised Jenkins only.
 
 ## How it works
 
@@ -160,54 +160,44 @@ A message with no tags is rejected. The word `baler` (any case) asks for the Bal
   higher RC is used and the plan prints a warning.
 - Both run on `dtfRef` from the matrix (`qa-infra-RC-1`): GitHub runs the workflow file and the
   checked-out code of that branch. The workflow must also exist on the default branch for the
-  dispatch to find it (both do). GitHub returns 204 without a run id, so the bot reports
-  "dispatched", not a link.
+  dispatch to find it. The bot requests and saves the GitHub run IDs for both workflows.
 
 ### Qase run ids
 
-Every Jenkins job reports to the patch-validation run of its product and version, so it needs
-that run's id in `QASE_RUN_ID` (for example `1016` from
-`https://app.qase.io/run/K3SRKE2/dashboard/1016`). The workflow does not return ids (it only
-prints them in the Action log), so the bot finds them in Qase by title plus a request id:
+The bot searches Qase for each exact title before dispatching any workflow, including with
+`-skip-jobs`. For example, RC1 and RC2 of K3s v1.35.12 in December use
+`K3S December 2026 Patch Validation for v1.35.12+k3s1`. The bot selects the newest active
+match for each title. A failed search, a timeout (`-qase-timeout`), or matches for only part
+of the plan stop the dispatch.
 
-1. Every plan gets a unique request id (`rb-<UTC timestamp>-<8 hex>`, `newRequestID`), sent to
-   the Qase workflow as the `request_id` input. The script appends
-   ` | Release bot request: <id>` to the description of every run it creates
-   (`Version: v1.37.1-rc1 | Release bot request: rb-20260928T135419-17836701`).
-2. The title is deterministic and mirrors `scripts/qase-patch-validation.sh`:
-   `<RKE2|K3S> <Month> <Year> Patch Validation for vX.Y.Z+<rke2r1|k3s1>` (`qaseRunTitle`).
-3. After dispatching, the bot polls `GET /v1/run/K3SRKE2?search=<title>` until, for every title,
-   a run exists with that exact title **and** a description ending in its own request marker
-   (`waitQaseRuns` / `matchQaseRun`, default timeout 15 min). Runs from any other dispatch
-   (manual, or an earlier workflow that finishes late) have no marker or a different one and are
-   never taken, even when they are newer.
-4. `{{QASE_RUN_ID}}` in the job params is replaced by that id (`applyQaseRunIDs`), and the
-   matrix sets `REPORT_TO_QASE=true`. If a job needs an id that was not found, the bot stops
-   before triggering any job, so nothing reports to a wrong run.
+If all runs exist, the bot saves their IDs and dispatches only `release-checks.yaml`. If none
+exist, it also dispatches `qase-patch-validation-create.yaml` with the RCs, the UTC cycle from
+the plan and the request ID. GitHub queues these workflows for the K3SRKE2 project. The script
+checks every title again once its turn starts. It reuses a complete set, creates a missing set,
+or stops on a partial set before writing. If a create fails partway, reconcile the missing titles
+in Qase before retrying.
 
-With `-skip-workflows` (runs created earlier by hand) there is no request id, so the newest run
-with the exact title is used.
+The workflow uploads the selected title-to-ID map as `qase-run-ids` for 30 days. After the gates
+pass, the bot reads that workflow run's artifact and saves the IDs in `qase_run_ids` in its
+state file before passing them to Jenkins as `QASE_RUN_ID`. The terminal or Slack thread shows
+each title and ID. If the artifact cannot be read or saved, Jenkins waits and the captain can
+resume after fixing the cause. Deploy the workflow and script together on the matrix's DTF ref
+before using this binary. The GitHub token needs Actions read access as well as dispatch access.
 
-**Deployment dependency:** the dispatch passes `request_id`, an input that only
-`qase-patch-validation-create.yaml` on `qa-infra-RC-1` has (with the matching script change). A
-branch without it rejects the dispatch (HTTP 422) before any Jenkins job is triggered.
+With `-skip-workflows`, the bot still uses the newest exact title, including closed runs.
+State from older bot versions without a Qase workflow run ID still uses the original request
+marker in the description. On these paths the bot saves each ID as it finds it and looks up
+only missing titles on resume.
 
 Coupling with the script to keep in mind:
 
 - The script hardcodes the `rke2r1`/`k3s1` suffix in the title whatever the tag says; the bot
   does the same. If the script changes its title format, `qaseRunTitle` must change with it.
-- Month and year come from the GitHub runner clock (UTC). A request dispatched right at midnight
-  UTC at the end of a month could produce a title the bot does not expect; the lookup then times
-  out, and no job is triggered.
-- The script always creates runs for **both** products for every version in `rcs`, even when
+- Manual Actions default to the current UTC month. Set `cycle` to use a different release month.
+- The script checks titles for **both** products for every version in `rcs`, even when
   only one product was requested.
-- The script POSTs a new milestone on every call, so a second dispatch in the same month adds a
-  second milestone with the same name (Qase already has two each for July 2025, September 2025,
-  February 2026, May 2026 and July 2026). Fixed in the script: it now searches for the milestone
-  by exact title first and reuses it (lowest id when duplicates exist), creating one only when
-  none exists. A failed search (non-200, `status` not true, or no `entities` array) stops the
-  script before anything is created, instead of being read as "no milestone". The existing
-  duplicates were left in Qase.
+- When creating runs, the script reuses the milestone with the exact title and the lowest ID.
+  If none exists, it creates one. A failed search stops the workflow before creation.
 
 Checked read-only on 2026-09-28 with `QASE_AUTOMATION_TOKEN`: run 1016 is titled
 `RKE2 September 2026 Patch Validation for v1.35.9+rke2r1` (description `Version: v1.35.9-rc1`,
@@ -611,7 +601,7 @@ Environment:
 | Variable | Used for |
 |---|---|
 | `GITHUB_TOKEN` | Tag check (optional, avoids rate limits) and `workflow_dispatch` (needs Actions write on this repo); `-bumps` reads the boards (`read:project`), `-bumps-post` comments on and closes issues of `k3s-io/k3s` and `rancher/rke2` |
-| `QASE_AUTOMATION_TOKEN` | Finding the new Qase run ids (required when a job uses `{{QASE_RUN_ID}}`) |
+| `QASE_AUTOMATION_TOKEN` | Required for the Qase workflow preflight (including `-skip-jobs`) or jobs that look up run IDs |
 | `JENKINS_<CONTROLLER>_AUTH` | `user:apitoken` per controller a plan uses, e.g. `JENKINS_MOWER_AUTH`; `JENKINS_BALER_AUTH` only for `baler` requests |
 | `JENKINS_<CONTROLLER>_URL` | Overrides the controller's matrix `url`, e.g. `JENKINS_MOWER_URL`, `JENKINS_BALER_URL` (https only) |
 | `SLACK_BOT_TOKEN` | Listen mode: bot token (`xoxb`, needs `channels:history` and `chat:write`) |
@@ -983,10 +973,8 @@ plan. Start with `-listen -dry-run=false` to run them.
    being dispatched cannot tell what started: its thread is told and it is not resumed. A run
    whose resume cannot be set up (missing Jenkins or Qase credentials, an unreadable matrix)
    stays saved: its builds on Jenkins keep their slots, its RC tags stay taken, and its thread says
-   why; the next start resumes it once the cause is fixed. A run resumed before its jobs started
-   looks its Qase runs up the way the first attempt did (runs created by hand with
-   `-skip-workflows` carry no request id); runs still missing after the timeout end it as a normal
-   failure, freeing its tags, and a run stopped at that point skips the lookup. On
+   why; the next start resumes it once the cause is fixed. A resumed run uses the saved Qase IDs. It recovers missing IDs from the
+   dispatched workflow artifact, or from Qase for manual and older runs. A stopped run skips the lookup. On
    shutdown a run stays saved and says so in its thread; one that ended by itself at that moment is
    over. A bot started with `-dry-run` (the default) resumes nothing. The state file has a format
    version; a bot refuses a newer one instead of misreading it.

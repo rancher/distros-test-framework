@@ -3,7 +3,7 @@
 # Qase Patch Validation Run Creation Script.
 
 PS4='+(${LINENO}): '
-set -e
+set -eo pipefail
 trap 'echo "Error on line $LINENO: $BASH_COMMAND"' ERR
 
 validate_token() {
@@ -16,16 +16,14 @@ validate_token() {
 set_vars() {
     QASE_PROJECT_CODE='K3SRKE2'
     QASE_TAG='team-rke2'
-    CURRENT_MONTH="$(date +"%B")"
-    CURRENT_YEAR="$(date +"%Y")"
-
-    QASE_MILESTONE="${CURRENT_MONTH} ${CURRENT_YEAR} Patch Validation"
-    echo "QASE_MILESTONE=$QASE_MILESTONE"
-
-    # Get the list of rcs to process from GH action parameter.
-    IFS=',' read -r -a rcs_to_process <<<"${RCS}"
-
-    All_RCS=${rcs_to_process[*]}
+    PATCH_CYCLE=${PATCH_CYCLE:-$(LC_ALL=C date -u '+%B %Y')}
+    local months='January|February|March|April|May|June|July|August|September|October|November|December'
+    if [[ ! $PATCH_CYCLE =~ ^($months)\ [0-9]{4}$ ]]; then
+        echo "Invalid patch cycle" >&2
+        exit 1
+    fi
+    QASE_MILESTONE="$PATCH_CYCLE Patch Validation"
+    IFS=',' read -r -a rcs <<<"$RCS"
 
     # Optional id from the release bot, appended to each run description so the bot can find
     # the runs this dispatch created. Restricted charset: it is spliced into the JSON body.
@@ -87,41 +85,90 @@ create_milestone() {
     echo "$MILESTONE_ID"
 }
 
-process() {
-    read -r -a rcs <<<"${All_RCS}"
-    read -r -a products <<<"rke2 k3s"
-
-    versions=()
-    for rc  in "${rcs[@]}"; do
-      version="${rc%-rc*}"
-      versions+=("$version")
+# Print the newest active exact match. A failed search must never trigger a create.
+active_run_id() {
+    local title=$1 page count candidate best=0 offset=0
+    while :; do
+        page=$(curl -fsS --get "https://api.qase.io/v1/run/$QASE_PROJECT_CODE" \
+            --header "Token: $QASE_API_TOKEN" --data-urlencode "search=$title" \
+            --data "limit=100" --data "offset=$offset") || return 1
+        count=$(jq -er 'select(.status == true) | .result.entities | arrays | length' <<<"$page") || return 1
+        candidate=$(jq -er --arg title "$title" \
+            '[.result.entities[] | select(.title == $title and .status == 0) | .id] | max // 0' <<<"$page") || return 1
+        if (( candidate > best )); then
+            best=$candidate
+        fi
+        if (( count < 100 )); then
+            break
+        fi
+        offset=$((offset + count))
     done
+    echo "$best"
+}
 
-    for product in "${products[@]}"; do
-        for ((i = 0; i < ${#versions[@]}; i++)); do
-
-            #we iterate by modulo to be safer.
-            VERSION="${versions[$((i % ${#versions[@]}))]}"
-            RC="${rcs[$((i % ${#rcs[@]}))]}"
-
-            if [ "$product" == "rke2" ]; then
-                QASE_TEST_PLAN_ID='14'
-                IDENTIFIER='rke2r1'
-            elif [ "$product" == "k3s" ]; then
-                QASE_TEST_PLAN_ID='20'
-                IDENTIFIER='k3s1'
+process() {
+    local product rc version suffix plan title id i existing=0
+    local -a titles=() plans=() candidates=() ids=()
+    local run_ids='{}' seen_versions
+    local version_pattern='^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?(\+(k3s[0-9]+|rke2r[0-9]+))?$'
+    for product in RKE2 K3S; do
+        seen_versions=' '
+        case "$product" in
+            RKE2) suffix=rke2r1; plan=14 ;;
+            K3S)  suffix=k3s1; plan=20 ;;
+        esac
+        for rc in "${rcs[@]}"; do
+            if [[ ! $rc =~ $version_pattern ]]; then
+                echo "Invalid patch version: $rc" >&2
+                return 1
             fi
-
-            product=$(echo "$product" | tr '[:lower:]' '[:upper:]')
-            TITLE="$product ${CURRENT_MONTH} ${CURRENT_YEAR} Patch Validation for $VERSION+$IDENTIFIER"
-            DESCRIPTION="Version: $RC"
-            if [[ -n "$REQUEST_ID" ]]; then
-                DESCRIPTION="$DESCRIPTION | Release bot request: $REQUEST_ID"
+            version=${rc%%+*}
+            version=${version%-rc*}
+            title="$product $QASE_MILESTONE for $version+$suffix"
+            if [[ $seen_versions == *" $version "* ]]; then
+                continue
             fi
-
-            create_test_run
+            seen_versions+="$version "
+            id=$(active_run_id "$title")
+            titles+=("$title")
+            plans+=("$plan")
+            candidates+=("$rc")
+            ids+=("$id")
+            if (( id > 0 )); then
+                existing=$((existing + 1))
+            fi
         done
     done
+
+    if (( existing > 0 && existing < ${#titles[@]} )); then
+        echo "Only $existing of ${#titles[@]} titles have active Qase runs. No runs were created." >&2
+        return 1
+    fi
+    if (( ${#titles[@]} == 0 )); then
+        echo "No RCs supplied" >&2
+        return 1
+    fi
+    if (( existing == 0 )); then
+        create_milestone
+    fi
+
+    for i in "${!titles[@]}"; do
+        TITLE=${titles[i]}
+        RUN_ID=${ids[i]}
+        if (( RUN_ID == 0 )); then
+            QASE_TEST_PLAN_ID=${plans[i]}
+            DESCRIPTION="Version: ${candidates[i]}"
+            if [[ -n $REQUEST_ID ]]; then
+                DESCRIPTION+=" | Release bot request: $REQUEST_ID"
+            fi
+            create_test_run
+        fi
+        echo "Qase run $RUN_ID: $TITLE"
+        run_ids=$(jq -c --arg t "$TITLE" --argjson id "$RUN_ID" '.[$t]=$id' <<<"$run_ids")
+    done
+    if [[ -n ${QASE_RUN_IDS_FILE:-} ]]; then
+        printf '%s\n' "$run_ids" > "$QASE_RUN_IDS_FILE"
+    fi
 }
 
 # Function to create test run with given parameters being: title, description, milestone id, plan id and tag.
@@ -159,7 +206,6 @@ create_test_run() {
 main() {
     validate_token
     set_vars
-    create_milestone
     process
 }
 

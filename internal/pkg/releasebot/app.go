@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -194,60 +195,93 @@ func (a *App) Execute(ctx context.Context, p *prepared, h *hooks) (err error) {
 
 	progress := &Progress{RequestID: p.Plan.RequestID, Stage: StageDispatching}
 	if !a.cfg.SkipWorkflows {
-		// Unsaved, a restart could not tell that workflows were dispatched: nothing is sent then.
-		if saveErr := h.save(progress); saveErr != nil {
-			return fmt.Errorf("could not save the run state before dispatching: %w", saveErr)
-		}
-		if started, progress.Gates, err = dispatchWorkflows(ctx, h.Notify, p.GitHub, p.Plan.Workflows); err != nil {
+		if started, err = a.dispatch(ctx, h, p, qase, progress); err != nil {
 			return err
 		}
 	}
 
 	// From here on the run can be resumed: nothing it did so far would be repeated.
-	progress.Stage, progress.QaseTitles, progress.Jobs = StageDispatched, p.Plan.QaseTitles, pendingRecords(p.Plan.Jobs)
-	progress.QaseManualRuns = a.cfg.SkipWorkflows
-	_ = h.save(progress)
+	jobs := p.Plan.Jobs
+	if a.cfg.SkipJobs {
+		jobs = nil
+	}
+	progress.Stage, progress.QaseTitles = StageDispatched, p.Plan.QaseTitles
+	progress.Jobs = pendingRecords(jobs)
+	progress.QaseManualRuns = a.cfg.SkipWorkflows || len(progress.QaseRunIDs) > 0
+	if saveErr := h.save(progress); saveErr != nil {
+		return fmt.Errorf("%w: save state after dispatch: %w", errResumeFailed, saveErr)
+	}
 
-	if a.cfg.SkipJobs || len(p.Plan.Jobs) == 0 {
+	if len(jobs) == 0 && !slices.ContainsFunc(progress.Gates, isQaseGate) {
 		return nil
 	}
 
-	prepErr := a.beforeJobs(ctx, h, p, qase, progress)
-	if errors.Is(prepErr, errGateStopped) {
-		// Reported as a run stopped before any build: every job ends "not triggered: run stopped".
-		return a.runJobs(ctx, h, progress, p.Matrix, builders, p.Plan.Jobs, pendingRecords(p.Plan.Jobs))
-	}
-	if prepErr != nil {
+	prepErr := a.beforeJobs(ctx, h, p.GitHub, qase, progress, jobs)
+	if prepErr != nil && !errors.Is(prepErr, errGateStopped) {
 		return prepErr
+	}
+
+	if len(jobs) == 0 {
+		return nil
+	}
+	if progress.Stopped {
+		return a.runJobs(ctx, h, progress, p.Matrix, builders, jobs, progress.Jobs)
 	}
 
 	started = true
 
-	return a.runJobs(ctx, h, progress, p.Matrix, builders, p.Plan.Jobs, nil)
+	return a.runJobs(ctx, h, progress, p.Matrix, builders, jobs, nil)
+}
+
+// dispatch sends the plan's workflows; when Qase already has an active run for every title (the Qase
+// workflow ran before this run), that workflow is left out and those runs fill {{QASE_RUN_ID}}.
+func (a *App) dispatch(ctx context.Context, h *hooks, p *prepared, qase *Qase, progress *Progress) (bool, error) {
+	workflows := p.Plan.Workflows
+	if qase != nil && slices.ContainsFunc(workflows, isQaseWorkflow) {
+		ids, existingErr := existingQaseRuns(ctx, qase, p.Plan.QaseTitles, a.cfg.QaseTimeout)
+		if existingErr != nil {
+			return false, existingErr
+		}
+
+		if len(ids) > 0 {
+			workflows = slices.DeleteFunc(slices.Clone(workflows), isQaseWorkflow)
+			progress.QaseRunIDs = ids
+			for _, t := range p.Plan.QaseTitles {
+				h.Notify("info", "Qase run %d already exists, %s is not dispatched: %s", ids[t], qaseWorkflow, t)
+			}
+		}
+	}
+
+	// Unsaved, a restart could not tell that workflows were dispatched: nothing is sent then.
+	if saveErr := h.save(progress); saveErr != nil {
+		return false, fmt.Errorf("could not save the run state before dispatching: %w", saveErr)
+	}
+
+	started, gates, dispatchErr := dispatchWorkflows(ctx, h.Notify, p.GitHub, workflows)
+	progress.Gates = gates
+
+	return started, dispatchErr
 }
 
 // beforeJobs waits for the gate runs, then fills the Qase run ids; a stop during the wait marks
 // progress stopped and returns errGateStopped.
-func (a *App) beforeJobs(ctx context.Context, h *hooks, p *prepared, qase *Qase, progress *Progress) error {
-	gateErr := a.waitGates(ctx, h, p.GitHub, progress.Gates)
+func (a *App) beforeJobs(ctx context.Context, h *hooks, gh *gitHub, q *Qase, p *Progress, jobs []JenkinsJob) error {
+	if p.Stopped {
+		return errGateStopped
+	}
+
+	gateErr := a.waitGates(ctx, h, gh, p.Gates)
 	if errors.Is(gateErr, errGateStopped) {
-		progress.Stopped = true
-		_ = h.save(progress)
-
+		p.Stopped = true
+		if saveErr := h.save(p); saveErr != nil {
+			return fmt.Errorf("%w: save stopped run: %w", errResumeFailed, saveErr)
+		}
+	}
+	if gateErr != nil {
 		return gateErr
 	}
-	if gateErr != nil || qase == nil {
-		return gateErr
-	}
 
-	// Runs created by this dispatch carry the request id; with SkipWorkflows (runs created by
-	// hand) there is none, and the newest run with each title is used.
-	requestID := p.Plan.RequestID
-	if a.cfg.SkipWorkflows {
-		requestID = ""
-	}
-
-	return a.fillQaseRunIDs(ctx, h.Notify, qase, p.Plan.QaseTitles, p.Plan.Jobs, requestID)
+	return a.resolveQase(ctx, h, gh, q, p, jobs)
 }
 
 // errResumeFailed means a saved run could not be set up again (missing credentials, an unreadable
@@ -312,7 +346,9 @@ func (a *App) Resume(ctx context.Context, saved *Progress, h *hooks) (err error)
 
 	progress := saved
 	if saved.Stage == StageDispatched {
-		if prepErr := a.resumeBeforeJobs(ctx, h, saved, jobs); prepErr != nil {
+		gh := a.cfg.NewGitHub(a.cfg.GitHubToken)
+		prepErr := a.beforeJobs(ctx, h, gh, nil, saved, jobs)
+		if prepErr != nil && !errors.Is(prepErr, errGateStopped) {
 			return prepErr
 		}
 
@@ -320,44 +356,6 @@ func (a *App) Resume(ctx context.Context, saved *Progress, h *hooks) (err error)
 	}
 
 	return a.runJobs(ctx, h, progress, matrix, builders, jobs, saved.Jobs)
-}
-
-// resumeBeforeJobs redoes what a run stopped before any build still owes: the gate runs must pass
-// and the Qase run ids be looked up. A stopped run skips both: its jobs are reported as stopped.
-func (a *App) resumeBeforeJobs(ctx context.Context, h *hooks, saved *Progress, jobs []JenkinsJob) error {
-	if saved.Stopped {
-		return nil
-	}
-
-	if len(saved.Gates) > 0 {
-		gh := a.cfg.NewGitHub(a.cfg.GitHubToken)
-		gateErr := a.waitGates(ctx, h, gh, saved.Gates)
-		if errors.Is(gateErr, errGateStopped) {
-			saved.Stopped = true
-			_ = h.save(saved)
-
-			return nil
-		}
-		if gateErr != nil {
-			return gateErr
-		}
-	}
-
-	if !jobsNeedQaseRun(jobs) {
-		return nil
-	}
-	qase, qErr := a.cfg.NewQase()
-	if qErr != nil {
-		return a.resumeFailed(saved, h, fmt.Errorf("jobs use {{QASE_RUN_ID}}: %w", qErr))
-	}
-	requestID := saved.RequestID
-	if saved.QaseManualRuns {
-		requestID = ""
-	}
-
-	// Runs still missing after the timeout fail the run as a first attempt would (its tags are
-	// freed); only a shutdown keeps it saved (the listener checks for ctx cancellation).
-	return a.fillQaseRunIDs(ctx, h.Notify, qase, saved.QaseTitles, jobs, requestID)
 }
 
 func pendingRecords(jobs []JenkinsJob) []JobRecord {
@@ -369,41 +367,106 @@ func pendingRecords(jobs []JenkinsJob) []JobRecord {
 	return recs
 }
 
-func (a *App) fillQaseRunIDs(
-	ctx context.Context,
-	notify logFunc,
-	qase *Qase,
-	titles []string,
-	jobs []JenkinsJob,
-	requestID string,
-) error {
-	notify("info", "waiting for the Qase runs of request %q", requestID)
+func isQaseWorkflow(w workflowDispatch) bool { return w.Workflow == qaseWorkflow }
 
-	ids, err := waitQaseRuns(ctx, qase, titles, requestID, 20*time.Second, a.cfg.QaseTimeout)
-	if err != nil {
-		return err
+func isQaseGate(g GateRun) bool { return g.Workflow == qaseWorkflow }
+
+// The workflow artifact contains the exact IDs it selected, even when another request created the runs.
+func (a *App) resolveQase(ctx context.Context, h *hooks, gh *gitHub, q *Qase, p *Progress, jobs []JenkinsJob) error {
+	if p.hasQaseRunIDs() {
+		return applyQaseRunIDs(jobs, p.QaseRunIDs)
 	}
-	for _, t := range titles {
-		notify("info", "Qase run %d: %s", ids[t], t)
+	if index := slices.IndexFunc(p.Gates, isQaseGate); index >= 0 {
+		ids, err := gh.qaseRunIDs(ctx, p.Gates[index], p.QaseTitles)
+		if err != nil {
+			return fmt.Errorf("%w: read Qase IDs from workflow run %d: %w", errResumeFailed, p.Gates[index].ID, err)
+		}
+		p.QaseRunIDs = ids
+		if err := h.saveQaseIDs(p); err != nil {
+			return err
+		}
+		for _, title := range p.QaseTitles {
+			h.Notify("info", "Qase run %d: %s", ids[title], title)
+		}
+	} else if jobsNeedQaseRun(jobs) {
+		if q == nil {
+			var err error
+			q, err = a.cfg.NewQase()
+			if err != nil {
+				return fmt.Errorf("%w: jobs use {{QASE_RUN_ID}}: %w", errResumeFailed, err)
+			}
+		}
+		if err := a.lookupQaseIDs(ctx, h, q, p); err != nil {
+			return err
+		}
 	}
 
-	return applyQaseRunIDs(jobs, ids)
+	return applyQaseRunIDs(jobs, p.QaseRunIDs)
+}
+
+func (p *Progress) hasQaseRunIDs() bool {
+	for _, title := range p.QaseTitles {
+		if p.QaseRunIDs[title] <= 0 {
+			return false
+		}
+	}
+
+	return len(p.QaseRunIDs) > 0
+}
+
+func (h *hooks) saveQaseIDs(p *Progress) error {
+	if err := h.save(p); err != nil {
+		return fmt.Errorf("%w: save Qase run IDs: %w", errResumeFailed, err)
+	}
+
+	return nil
+}
+
+// Manual runs and state saved by earlier bots still resolve missing IDs through Qase.
+func (a *App) lookupQaseIDs(ctx context.Context, h *hooks, q *Qase, p *Progress) error {
+	requestID := p.RequestID
+	if p.QaseManualRuns {
+		requestID = ""
+	}
+	h.Notify("info", "waiting for the Qase runs of request %q", requestID)
+	if p.QaseRunIDs == nil {
+		p.QaseRunIDs = make(map[string]int64)
+	}
+
+	save := func(title string, id int64) error {
+		if err := h.saveQaseIDs(p); err != nil {
+			return err
+		}
+		h.Notify("info", "Qase run %d: %s", id, title)
+
+		return nil
+	}
+
+	err := waitQaseRuns(ctx, q, p.QaseTitles, requestID, 20*time.Second, a.cfg.QaseTimeout, p.QaseRunIDs, save)
+	if err != nil && len(p.QaseRunIDs) > 0 {
+		return fmt.Errorf("%w: resolve remaining Qase runs: %w", errResumeFailed, err)
+	}
+
+	return err
 }
 
 // preflight refuses a plan that cannot run and checks the Qase and jenkins credentials before
-// anything is dispatched; qase is nil when no job needs a run id.
+// dispatch, including workflow-only requests that could create Qase runs.
 func (a *App) preflight(p *prepared) (qase *Qase, builders map[string]Builder, err error) {
-	if a.cfg.SkipJobs {
-		return nil, nil, nil
+	if !a.cfg.SkipJobs {
+		if err = p.Plan.runnableError(); err != nil {
+			return nil, nil, fmt.Errorf("not running: %w", err)
+		}
 	}
 
-	if err = p.Plan.runnableError(); err != nil {
-		return nil, nil, fmt.Errorf("not running: %w", err)
-	}
-	if jobsNeedQaseRun(p.Plan.Jobs) {
+	checkRuns := !a.cfg.SkipWorkflows && slices.ContainsFunc(p.Plan.Workflows, isQaseWorkflow)
+	if checkRuns || (!a.cfg.SkipJobs && jobsNeedQaseRun(p.Plan.Jobs)) {
 		if qase, err = a.cfg.NewQase(); err != nil {
-			return nil, nil, fmt.Errorf("jobs use {{QASE_RUN_ID}}: %w", err)
+			return nil, nil, fmt.Errorf("resolve Qase runs: %w", err)
 		}
+	}
+	if a.cfg.SkipJobs {
+		return qase, nil, nil
 	}
 	if len(p.Plan.Jobs) > 0 {
 		controllers := p.controllers

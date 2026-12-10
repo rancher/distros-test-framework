@@ -36,6 +36,9 @@ type Progress struct {
 	QaseTitles []string `json:"qase_titles,omitempty"`
 	// QaseManualRuns: the runs were created by hand (-skip-workflows), so they carry no request id.
 	QaseManualRuns bool `json:"qase_manual_runs,omitempty"`
+	// QaseRunIDs: each title's run (title -> id), found before the dispatch or after the workflow created it;
+	// a resume gives these to the jobs without a lookup.
+	QaseRunIDs map[string]int64 `json:"qase_run_ids,omitempty"`
 	// Gates: workflow runs that must succeed before any jenkins job starts (checked again on resume).
 	Gates []GateRun   `json:"gates,omitempty"`
 	Jobs  []JobRecord `json:"jobs,omitempty"`
@@ -51,6 +54,7 @@ type GateRun struct {
 func (p *Progress) clone() Progress {
 	c := *p
 	c.QaseTitles = slices.Clone(p.QaseTitles)
+	c.QaseRunIDs = maps.Clone(p.QaseRunIDs)
 	c.Gates = slices.Clone(p.Gates)
 	c.Jobs = make([]JobRecord, len(p.Jobs))
 	for i := range p.Jobs {

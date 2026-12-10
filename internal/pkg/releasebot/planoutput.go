@@ -47,7 +47,8 @@ func planLines(p *Plan, mode string) []planLine {
 	case len(p.QaseTitles) > 0 && p.SkipWorkflows:
 		add("info", "Qase runs (not created with -skip-workflows; {{QASE_RUN_ID}} takes the newest run with each title):")
 	case len(p.QaseTitles) > 0:
-		add("info", "Qase runs the workflow creates (ids fill {{QASE_RUN_ID}} once they exist):")
+		add("info", "Qase runs the workflow creates (ids fill {{QASE_RUN_ID}} once they exist; when Qase already "+
+			"has an active run for every title, the bot uses those and skips the workflow):")
 	}
 	if len(p.QaseTitles) > 0 {
 		for _, t := range p.QaseTitles {

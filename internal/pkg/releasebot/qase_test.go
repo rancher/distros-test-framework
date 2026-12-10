@@ -43,6 +43,14 @@ func (f *fakeQase) SearchRuns(_ context.Context, title string) ([]QaseRun, error
 	return seq[n], nil
 }
 
+func pollTestQaseRuns(ctx context.Context, f QaseRunFinder, titles []string, requestID string,
+	poll, timeout time.Duration,
+) (map[string]int64, error) {
+	ids := map[string]int64{}
+	err := waitQaseRuns(ctx, f, titles, requestID, poll, timeout, ids, func(string, int64) error { return nil })
+	return ids, err
+}
+
 func TestQaseRunIDsFlowIntoJobs(t *testing.T) {
 	m := testMatrix(t)
 	m.Defaults["QASE_RUN_ID"] = "{{QASE_RUN_ID}}"
@@ -50,7 +58,8 @@ func TestQaseRunIDsFlowIntoJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.QaseTitles) != 2 || p.Workflows[1].Inputs["request_id"] != "rb-1" {
+	wf := p.Workflows[1]
+	if len(p.QaseTitles) != 2 || !wf.Gate || wf.Inputs["request_id"] != "rb-1" || wf.Inputs["cycle"] != "September 2026" {
 		t.Fatalf("titles %v, qase inputs %v", p.QaseTitles, p.Workflows[1].Inputs)
 	}
 
@@ -64,7 +73,7 @@ func TestQaseRunIDsFlowIntoJobs(t *testing.T) {
 		kTitle: {{mine(1017, kTitle)}},
 	}}
 
-	ids, err := waitQaseRuns(context.Background(), fq, p.QaseTitles, "rb-1", time.Millisecond, time.Second)
+	ids, err := pollTestQaseRuns(context.Background(), fq, p.QaseTitles, "rb-1", time.Millisecond, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +119,7 @@ func TestWaitQaseRunsTimesOut(t *testing.T) {
 	fq := &fakeQase{calls: map[string]int{}, runs: map[string][][]QaseRun{
 		title: {{{ID: 901, Title: title, Description: "Version: v1.37.1-rc1 | Release bot request: rb-other"}}},
 	}}
-	if _, err := waitQaseRuns(context.Background(), fq, []string{title}, "rb-1",
+	if _, err := pollTestQaseRuns(context.Background(), fq, []string{title}, "rb-1",
 		time.Millisecond, 20*time.Millisecond); err == nil {
 		t.Fatal("expected timeout: only another dispatch's run exists")
 	}
@@ -130,12 +139,12 @@ func TestWaitQaseRunsKeepsContextError(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	_, err := waitQaseRuns(ctx, fq, []string{title}, "rb-1", time.Millisecond, time.Second)
+	_, err := pollTestQaseRuns(ctx, fq, []string{title}, "rb-1", time.Millisecond, time.Second)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled: %v", err)
 	}
 
-	_, err = waitQaseRuns(context.Background(), fq, []string{title}, "rb-1", time.Millisecond, 5*time.Millisecond)
+	_, err = pollTestQaseRuns(context.Background(), fq, []string{title}, "rb-1", time.Millisecond, 5*time.Millisecond)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("deadline: %v", err)
 	}
@@ -158,7 +167,7 @@ func TestQaseAdapterAgainstFakeAPI(t *testing.T) {
 		map[string]qaseclient.APIKey{"TokenAuth": {Key: "tok"}})
 	q := newQaseFrom(&qase.Client{QaseAPI: qaseclient.NewAPIClient(cfg), Ctx: ctx})
 
-	ids, err := waitQaseRuns(context.Background(), q, []string{title}, "rb-1", time.Millisecond, time.Second)
+	ids, err := pollTestQaseRuns(context.Background(), q, []string{title}, "rb-1", time.Millisecond, time.Second)
 	if err != nil || ids[title] != 902 {
 		t.Fatalf("ids=%v err=%v", ids, err)
 	}

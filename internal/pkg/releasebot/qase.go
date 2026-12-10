@@ -21,11 +21,12 @@ func qaseRunTitle(product, tag string, now time.Time) string {
 		strings.ToUpper(product), now.UTC().Format("January"), now.UTC().Year(), baseVersion(tag), suffix)
 }
 
-// QaseRun is the part of a Qase run the bot matches on.
+// QaseRun is the part of a Qase run the bot matches on; Active: neither completed nor aborted.
 type QaseRun struct {
 	ID          int64
 	Title       string
 	Description string
+	Active      bool
 }
 
 // QaseRunFinder lists runs whose title matches a search.
@@ -53,7 +54,7 @@ func newQaseFrom(c *qase.Client) *Qase {
 	return &Qase{client: c}
 }
 
-// SearchRuns returns up to 100 runs matching the title search; callers filter for the exact title.
+// SearchRuns returns runs matching the title search; callers filter for the exact title.
 func (q *Qase) SearchRuns(ctx context.Context, title string) ([]QaseRun, error) {
 	runs, err := q.client.SearchRuns(ctx, title)
 	if err != nil {
@@ -66,6 +67,7 @@ func (q *Qase) SearchRuns(ctx context.Context, title string) ([]QaseRun, error) 
 			ID:          runs[i].GetId(),
 			Title:       runs[i].GetTitle(),
 			Description: runs[i].GetDescription(),
+			Active:      runs[i].HasStatus() && runs[i].GetStatus() == 0,
 		})
 	}
 
@@ -97,14 +99,56 @@ func matchQaseRun(runs []QaseRun, title, requestID string) (int64, bool) {
 	return best, best > 0
 }
 
-// waitQaseRuns polls until every title has a run for requestID and returns title -> id.
-func waitQaseRuns(ctx context.Context, f QaseRunFinder, titles []string, requestID string,
-	poll, timeout time.Duration,
-) (map[string]int64, error) {
+// existingQaseRun is the newest active run with the exact title; the title names no RC, so every RC of
+// a version in that month reports into the same run.
+func existingQaseRun(runs []QaseRun, title string) (int64, bool) {
+	var best int64
+	for _, r := range runs {
+		if r.Active && r.Title == title && r.ID > best {
+			best = r.ID
+		}
+	}
+
+	return best, best > 0
+}
+
+// A partial set needs a captain to reconcile the missing titles before dispatch.
+func existingQaseRuns(ctx context.Context, f QaseRunFinder, titles []string, timeout time.Duration) (
+	map[string]int64, error,
+) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	found := map[string]int64{}
+	ids := map[string]int64{}
+	var missing []string
+	for _, title := range titles {
+		runs, searchErr := f.SearchRuns(ctx, title)
+		if searchErr != nil {
+			return nil, fmt.Errorf("qase runs titled %q: %w", title, searchErr)
+		}
+
+		if id, ok := existingQaseRun(runs, title); ok {
+			ids[title] = id
+		} else {
+			missing = append(missing, title)
+		}
+	}
+
+	if len(ids) > 0 && len(missing) > 0 {
+		return nil, fmt.Errorf("qase already has runs for some of the plan's versions but none for %s: "+
+			"nothing was dispatched; reconcile the missing titles before retrying", strings.Join(missing, "; "))
+	}
+
+	return ids, nil
+}
+
+// waitQaseRuns polls for missing titles and checkpoints each newly matched ID.
+func waitQaseRuns(ctx context.Context, f QaseRunFinder, titles []string, requestID string,
+	poll, timeout time.Duration, found map[string]int64, save func(string, int64) error,
+) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
 	var lastErr error
 	for {
 		for _, title := range titles {
@@ -118,10 +162,13 @@ func waitQaseRuns(ctx context.Context, f QaseRunFinder, titles []string, request
 			}
 			if id, ok := matchQaseRun(runs, title, requestID); ok {
 				found[title] = id
+				if err := save(title, id); err != nil {
+					return err
+				}
 			}
 		}
 		if len(found) == len(titles) {
-			return found, nil
+			return nil
 		}
 
 		select {
@@ -139,7 +186,7 @@ func waitQaseRuns(ctx context.Context, f QaseRunFinder, titles []string, request
 				err = fmt.Errorf("%w (last error: %w)", err, lastErr)
 			}
 
-			return found, err
+			return err
 		case <-time.After(poll):
 		}
 	}

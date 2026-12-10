@@ -1,13 +1,20 @@
 package releasebot
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -423,25 +430,7 @@ func TestStopEndsTheGateWait(t *testing.T) {
 // that needs a Qase run id behind the release-checks gate.
 func stopTestApp(t *testing.T, srv *httptest.Server) (*App, *prepared) {
 	t.Helper()
-	gh := &gitHub{BaseURL: srv.URL, Token: "tok", HTTP: srv.Client()}
-	matrixPath := filepath.Join(t.TempDir(), "m.yaml")
-	matrixYAML := "controllers:\n  mower: {url: " + srv.URL + ", maxConcurrent: 1}\njobs: []\n"
-	if writeErr := os.WriteFile(matrixPath, []byte(matrixYAML), 0o600); writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	qcfg := qaseclient.NewConfiguration()
-	qcfg.Servers = qaseclient.ServerConfigurations{{URL: srv.URL + "/v1"}}
-	qctx := context.WithValue(context.Background(), qaseclient.ContextAPIKeys,
-		map[string]qaseclient.APIKey{"TokenAuth": {Key: "tok"}})
-
-	app := New(&Config{
-		Poll: time.Hour, MatrixPath: matrixPath, QaseTimeout: 50 * time.Millisecond,
-		NewGitHub: func(string) *gitHub { return gh },
-		NewQase: func() (*Qase, error) {
-			return newQaseFrom(&qase.Client{QaseAPI: qaseclient.NewAPIClient(qcfg), Ctx: qctx}), nil
-		},
-		JenkinsAuth: func(string) (string, string, bool) { return "u", "t", true },
-	})
+	app, gh := appAt(t, srv, time.Hour)
 	job := JenkinsJob{
 		Name: "smoke", Product: "k3s", Version: "v1", Controller: "mower", Path: "p", QaseTitle: "t",
 		Params: map[string]string{"QASE_RUN_ID": "{{QASE_RUN_ID}}"},
@@ -453,4 +442,259 @@ func stopTestApp(t *testing.T, srv *httptest.Server) (*App, *prepared) {
 	matrix := &Matrix{Controller: map[string]Limits{"mower": {URL: srv.URL, MaxConcurrent: 1}}}
 
 	return app, &prepared{Plan: plan, Matrix: matrix, GitHub: gh}
+}
+
+// appAt is an app whose GitHub, Qase and jenkins (mower, in a matrix file for resumes) are srv.
+func appAt(t *testing.T, srv *httptest.Server, poll time.Duration) (*App, *gitHub) {
+	t.Helper()
+	gh := &gitHub{BaseURL: srv.URL, Token: "tok", HTTP: srv.Client()}
+	matrixPath := filepath.Join(t.TempDir(), "m.yaml")
+	matrixYAML := "controllers:\n  mower: {url: " + srv.URL + ", maxConcurrent: 1}\njobs: []\n"
+	if writeErr := os.WriteFile(matrixPath, []byte(matrixYAML), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+
+	qcfg := qaseclient.NewConfiguration()
+	qcfg.Servers = qaseclient.ServerConfigurations{{URL: srv.URL + "/v1"}}
+	qctx := context.WithValue(context.Background(), qaseclient.ContextAPIKeys,
+		map[string]qaseclient.APIKey{"TokenAuth": {Key: "tok"}})
+
+	return New(&Config{
+		Poll: poll, MatrixPath: matrixPath, QaseTimeout: 50 * time.Millisecond,
+		NewGitHub: func(string) *gitHub { return gh },
+		NewQase: func() (*Qase, error) {
+			return newQaseFrom(&qase.Client{QaseAPI: qaseclient.NewAPIClient(qcfg), Ctx: qctx}), nil
+		},
+		JenkinsAuth: func(string) (string, string, bool) { return "u", "t", true },
+	}), gh
+}
+
+const (
+	rke2Title = "RKE2 December 2026 Patch Validation for v1.37.4+rke2r1"
+	k3sTitle  = "K3S December 2026 Patch Validation for v1.37.4+k3s1"
+)
+
+// Active runs with the exact titles (an rc1 run for an rc2 plan) fill QASE_RUN_ID with release-checks dispatched
+// alone; runs for some titles stop it before any dispatch, else the workflow creates them. Ids are saved.
+func TestExecuteUsesExistingQaseRuns(t *testing.T) {
+	rke2, k3s := rke2Title, k3sTitle
+	run := `{"id":%d,"title":%q,"status":0,"description":"Version: v1.37.4-rc1%s"}`
+	others := fmt.Sprintf(`{"id":1210,"title":%[1]q,"status":2,"description":"Version: v1.37.4-rc1"},`+
+		`{"id":1211,"title":%[1]q,"status":1,"description":"Version: v1.37.4-rc1"},`+
+		`{"id":1212,"title":"%[1]s (copy)","status":0,"description":"Version: v1.37.4-rc1"}`, rke2)
+	all := map[string]string{rke2: fmt.Sprintf(run, 1198, rke2, "") + "," + others, k3s: fmt.Sprintf(run, 1201, k3s, "")}
+	for _, tc := range []struct {
+		name, err  string
+		runs       map[string]string
+		artifact   map[string]int64
+		dispatched []string
+		ids        map[string]int64
+		manual     bool
+	}{
+		{"all", "did not succeed", all, nil, []string{"release-checks.yaml"}, map[string]int64{rke2: 1198, k3s: 1201}, true},
+		{"some", "nothing was dispatched", map[string]string{rke2: fmt.Sprintf(run, 1198, rke2, "")}, nil, nil, nil, false},
+		{
+			"created", "did not succeed",
+			map[string]string{rke2: others},
+			map[string]int64{rke2: 1300, k3s: 1301},
+			[]string{"release-checks.yaml", qaseWorkflow},
+			map[string]int64{rke2: 1300, k3s: 1301},
+			false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, dispatched := qaseRunsServer(t, tc.runs, tc.artifact)
+			app, p := existingRunsApp(t, srv, rke2, k3s)
+
+			var saved Progress
+			err := app.Execute(context.Background(), p, &hooks{Save: func(pr Progress) error { saved = pr; return nil }})
+			if err == nil || !strings.Contains(err.Error(), tc.err) || !slices.Equal(*dispatched, tc.dispatched) {
+				t.Fatalf("err=%v dispatched=%v", err, *dispatched)
+			}
+			want := "{{QASE_RUN_ID}}"
+			if tc.ids != nil {
+				want = strconv.FormatInt(tc.ids[rke2], 10)
+			}
+			if !maps.Equal(saved.QaseRunIDs, tc.ids) || saved.QaseManualRuns != tc.manual ||
+				p.Plan.Jobs[0].Params["QASE_RUN_ID"] != want {
+				t.Fatalf("saved %+v, job params %v", saved, p.Plan.Jobs[0].Params)
+			}
+		})
+	}
+}
+
+// A resume gives its jobs the saved Qase run ids without a lookup.
+func TestResumeUsesSavedQaseRunIDs(t *testing.T) {
+	srv, _ := qaseRunsServer(t, nil, nil)
+	app, p := existingRunsApp(t, srv, rke2Title, k3sTitle)
+	app.cfg.NewQase = func() (*Qase, error) { return nil, errors.New("no Qase lookup on resume") }
+	saved := &Progress{
+		RequestID: "rb-1", Stage: StageDispatched, QaseRunIDs: map[string]int64{rke2Title: 1198, k3sTitle: 1201},
+		Jobs: pendingRecords(p.Plan.Jobs),
+	}
+	err := app.Resume(context.Background(), saved, &hooks{})
+	if err == nil || errors.Is(err, errResumeFailed) || saved.Jobs[0].Job.Params["QASE_RUN_ID"] != "1198" {
+		t.Fatalf("resume: err=%v params %v", err, saved.Jobs[0].Job.Params)
+	}
+}
+
+// No new runs become visible to search. A serialized workflow returns its selected IDs in its own artifact.
+func qaseRunsServer(t *testing.T, runs map[string]string, selected map[string]int64) (
+	srv *httptest.Server, dispatched *[]string,
+) {
+	t.Helper()
+	dispatched = new([]string)
+	archive := qaseTestArchive(t, selected)
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/dispatches"):
+			*dispatched = append(*dispatched, path.Base(path.Dir(r.URL.Path)))
+			if path.Base(path.Dir(r.URL.Path)) == qaseWorkflow {
+				_, _ = w.Write([]byte(`{"workflow_run_id":8}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"workflow_run_id":7}`))
+		case r.URL.Path == "/repos/o/r/actions/runs/8/artifacts":
+			_, _ = w.Write([]byte(`{"artifacts":[{"name":"qase-run-ids","id":9}]}`))
+		case r.URL.Path == "/repos/o/r/actions/artifacts/9/zip":
+			_, _ = w.Write(archive)
+		case r.URL.Path == "/repos/o/r/actions/runs/7" || r.URL.Path == "/repos/o/r/actions/runs/8":
+			_, _ = w.Write([]byte(`{"status":"completed","conclusion":"success","html_url":"h"}`))
+		case strings.HasPrefix(r.URL.Path, "/v1/run/"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"status":true,"result":{"entities":[%s]}}`, runs[r.URL.Query().Get("search")])
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	return srv, dispatched
+}
+
+func qaseTestArchive(t *testing.T, ids map[string]int64) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	f, err := zw.Create("qase-run-ids.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.NewEncoder(f).Encode(ids); err != nil {
+		t.Fatal(err)
+	}
+	if err = zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	return buf.Bytes()
+}
+
+// existingRunsApp plans release-checks, the Qase workflow and one job per title, for v1.37.4-rc2.
+func existingRunsApp(t *testing.T, srv *httptest.Server, titles ...string) (*App, *prepared) {
+	t.Helper()
+	app, gh := appAt(t, srv, time.Millisecond)
+	plan := &Plan{
+		RequestID: "rb-1", QaseTitles: titles,
+		Workflows: []workflowDispatch{
+			{Repo: "o/r", Workflow: "release-checks.yaml", Ref: "m", Gate: true},
+			{Repo: "o/r", Workflow: qaseWorkflow, Ref: "m", Gate: true},
+		},
+	}
+	for i, title := range titles {
+		plan.Jobs = append(plan.Jobs, JenkinsJob{
+			Name: fmt.Sprintf("smoke%d", i), Product: "rke2", Version: "v1.37.4-rc2+rke2r1", Controller: "mower",
+			Path: fmt.Sprintf("p%d", i), QaseTitle: title, Params: map[string]string{"QASE_RUN_ID": "{{QASE_RUN_ID}}"},
+		})
+	}
+	matrix := &Matrix{Controller: map[string]Limits{"mower": {URL: srv.URL, MaxConcurrent: 1}}}
+
+	return app, &prepared{Plan: plan, Matrix: matrix, GitHub: gh}
+}
+
+func TestQasePreflightBeforeWorkflowOnlyDispatch(t *testing.T) {
+	runs := map[string]string{rke2Title: fmt.Sprintf(`{"id":78,"title":%q,"status":0}`, rke2Title)}
+	srv, dispatches := qaseRunsServer(t, runs, nil)
+	app, p := existingRunsApp(t, srv, rke2Title, k3sTitle)
+	app.cfg.SkipJobs = true
+	err := app.Execute(context.Background(), p, nil)
+	if err == nil || !strings.Contains(err.Error(), "nothing was dispatched") || len(*dispatches) != 0 {
+		t.Fatalf("partial workflow-only run: err=%v dispatches=%v", err, *dispatches)
+	}
+}
+
+func TestQasePreflightTimesOut(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/v1/run/") {
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	app, p := existingRunsApp(t, srv, rke2Title)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	err := app.Execute(ctx, p, nil)
+	if !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		t.Fatalf("preflight timeout: err=%v, caller=%v", err, ctx.Err())
+	}
+}
+
+func TestQaseCheckpointAndResume(t *testing.T) {
+	var lookups []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		title := r.URL.Query().Get("search")
+		lookups = append(lookups, title)
+		id := 31
+		if title == k3sTitle {
+			id = 32
+		}
+		w.Header().Set("Content-Type", "application/json")
+		row := map[string]any{"id": id, "title": title}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": true, "result": map[string]any{"entities": []any{row}}})
+	}))
+	t.Cleanup(srv.Close)
+	app, plan := existingRunsApp(t, srv, rke2Title, k3sTitle)
+	progress := &Progress{QaseManualRuns: true, QaseTitles: plan.Plan.QaseTitles, Stage: StageDispatched}
+	var disk Progress
+	saveErr := errors.New("write failed")
+	h := &hooks{Notify: app.cfg.Log, Save: func(p Progress) error {
+		if len(p.QaseRunIDs) > 1 {
+			return saveErr
+		}
+		disk = p.clone()
+
+		return nil
+	}}
+	err := app.resolveQase(context.Background(), h, plan.GitHub, nil, progress, plan.Plan.Jobs)
+	if !errors.Is(err, errResumeFailed) || !errors.Is(err, saveErr) ||
+		disk.QaseRunIDs[rke2Title] != 31 || len(disk.QaseRunIDs) != 1 {
+		t.Fatalf("checkpoint: err=%v, disk=%v", err, disk.QaseRunIDs)
+	}
+	if plan.Plan.Jobs[0].Params["QASE_RUN_ID"] != qaseRunPlaceholder {
+		t.Fatal("used IDs before saving")
+	}
+	h.Save = nil
+	err = app.resolveQase(context.Background(), h, plan.GitHub, nil, &disk, plan.Plan.Jobs)
+	if err != nil || !slices.Equal(lookups, []string{rke2Title, k3sTitle, k3sTitle}) ||
+		plan.Plan.Jobs[1].Params["QASE_RUN_ID"] != "32" {
+		t.Fatalf("resume: err=%v, lookups=%v, params=%v", err, lookups, plan.Plan.Jobs[1].Params)
+	}
+}
+
+func TestWorkflowQaseIDsMustMatchBeforeJobs(t *testing.T) {
+	for _, ids := range []map[string]int64{{rke2Title: 0}, {k3sTitle: 9}, nil} {
+		srv, _ := qaseRunsServer(t, nil, ids)
+		app, p := existingRunsApp(t, srv, rke2Title)
+		saved := &Progress{
+			Stage: StageDispatched, QaseTitles: p.Plan.QaseTitles, Jobs: pendingRecords(p.Plan.Jobs),
+			Gates: []GateRun{{Repo: "o/r", Workflow: qaseWorkflow, ID: 8}},
+		}
+		err := app.Resume(context.Background(), saved, &hooks{})
+		if !errors.Is(err, errResumeFailed) || len(saved.QaseRunIDs) != 0 || saved.Stage != StageDispatched {
+			t.Fatalf("artifact %v, state %v, err=%v", ids, saved, err)
+		}
+	}
 }
