@@ -422,6 +422,7 @@ func (r *RancherDay1) failureShot(name string) {
 	if path, err := r.browser.Screenshot(name); err != nil {
 		resources.LogLevel("warn", "failure screenshot %s: %v", name, err)
 	} else {
+		AddReportEntry(qase.FailureScreenshotEntry, path, ReportEntryVisibilityNever)
 		resources.LogLevel("info", "Failure screenshot: %s", path)
 	}
 }

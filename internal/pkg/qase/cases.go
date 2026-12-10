@@ -97,7 +97,8 @@ func (c Client) SpecReportCaseResultsToRun(
 	tcs, _ := specReportToTestCase(report)
 	shots := make(map[string][]string, len(report.SpecReports))
 	for i := range report.SpecReports {
-		shots[report.SpecReports[i].LeafNodeText] = Screenshots(&report.SpecReports[i])
+		r := &report.SpecReports[i]
+		shots[r.LeafNodeText] = append(Screenshots(r), entryValues(r, FailureScreenshotEntry)...)
 	}
 	var errs []error
 	for _, req := range caseResults(cluster, tcs, cases, int32(runID), reportSummary) {
@@ -163,19 +164,25 @@ func caseResults(
 	return reqs
 }
 
-// ScreenshotEntry names the Ginkgo report entry that holds a screenshot path the spec took as evidence.
-const ScreenshotEntry = "screenshot"
+// Ginkgo report entries holding a screenshot path: evidence a spec took, or a page saved when it failed.
+// Both are attached to Qase results; only evidence goes in the KDM index.
+const (
+	ScreenshotEntry        = "screenshot"
+	FailureScreenshotEntry = "failure screenshot"
+)
 
 // Screenshots returns the ScreenshotEntry paths of a spec, in the order it took them.
-func Screenshots(r *types.SpecReport) []string {
-	var paths []string
+func Screenshots(r *types.SpecReport) []string { return entryValues(r, ScreenshotEntry) }
+
+func entryValues(r *types.SpecReport, name string) []string {
+	var values []string
 	for i := range r.ReportEntries {
-		if r.ReportEntries[i].Name == ScreenshotEntry {
-			paths = append(paths, r.ReportEntries[i].StringRepresentation())
+		if r.ReportEntries[i].Name == name {
+			values = append(values, r.ReportEntries[i].StringRepresentation())
 		}
 	}
 
-	return paths
+	return values
 }
 
 // uploadScreenshots returns the Qase hashes of the uploaded files. A failed upload is only logged,

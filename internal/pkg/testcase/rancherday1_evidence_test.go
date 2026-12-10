@@ -33,6 +33,10 @@ func TestWriteEvidence(t *testing.T) {
 		evidenceSpec("upgrade for v2", types.SpecStateSkipped),
 		evidenceSpec("reboot", types.SpecStatePassed, shot("06-rancher-after-host-reboot.png")),
 	}
+	// Failure screenshots go to Qase, not into the KDM index.
+	specs[3].ReportEntries = append(specs[3].ReportEntries, types.ReportEntry{
+		Name: qase.FailureScreenshotEntry, Value: types.WrapEntryValue(shot("07-FAILED-import-clusters.png")),
+	})
 	r := &RancherDay1{artifactsDir: dir}
 	path, err := r.WriteEvidence(specs, []string{"create for v2", "create for v3", "import dropdown for v2"},
 		[]string{"provision for v2", "upgrade for v2", "reboot"})
@@ -55,6 +59,9 @@ func TestWriteEvidence(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("index lacks %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "FAILED") {
+		t.Errorf("index lists a failure screenshot:\n%s", got)
 	}
 	if filepath.Base(path) != "kdm-evidence.md" {
 		t.Errorf("path = %s", path)
