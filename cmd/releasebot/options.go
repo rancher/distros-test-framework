@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -15,6 +17,8 @@ type options struct {
 	skipTagCheck  bool
 	skipWorkflows bool
 	skipJobs      bool
+	skipPhases    []string
+	skipJobNames  []string
 	poll          time.Duration
 	qaseTimeout   time.Duration
 	listen        bool
@@ -60,6 +64,8 @@ func parseFlags() *options {
 	flag.BoolVar(&o.skipTagCheck, "skip-tag-check", false, "do not verify that the RC tags exist on GitHub")
 	flag.BoolVar(&o.skipWorkflows, "skip-workflows", false, "do not dispatch the GitHub workflows")
 	flag.BoolVar(&o.skipJobs, "skip-jobs", false, "do not trigger the Jenkins jobs")
+	flag.Func("skip-phase", "omit Jenkins phases, e.g. 4,5 or k3s:5 (repeatable)", appendSelectors(&o.skipPhases))
+	flag.Func("skip-job", "omit exact matrix job names, comma-separated or repeated", appendSelectors(&o.skipJobNames))
 	flag.DurationVar(&o.poll, "poll", 60*time.Second, "Jenkins polling interval")
 	flag.DurationVar(&o.qaseTimeout, "qase-timeout", 15*time.Minute, "how long to wait for the Qase runs to appear")
 	flag.BoolVar(&o.listen, "listen", false, "serve release requests from Slack (Socket Mode) instead of -message")
@@ -88,6 +94,20 @@ func parseFlags() *options {
 	flag.Parse()
 
 	return &o
+}
+
+func appendSelectors(dst *[]string) func(string) error {
+	return func(value string) error {
+		for item := range strings.SplitSeq(value, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				return errors.New("empty selector")
+			}
+			*dst = append(*dst, item)
+		}
+
+		return nil
+	}
 }
 
 func triageFlags(o *options) {

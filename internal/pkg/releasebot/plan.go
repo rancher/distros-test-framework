@@ -64,6 +64,9 @@ type Plan struct {
 	// Missing optional jobs do not block phase progression.
 	Skipped []SkippedJob
 
+	// Excluded jobs were left to another runner by the captain.
+	Excluded []SkippedJob
+
 	// Missing required jobs prevent execution of the plan.
 	Blocked []SkippedJob
 
@@ -353,6 +356,11 @@ func buildPlan(ctx context.Context, req Request, m *Matrix, now time.Time, reque
 	if req.Empty() {
 		return nil, errors.New("no release candidate tags found in the message")
 	}
+	excluded, err := req.jobExclusions(m)
+	if err != nil {
+		return nil, err
+	}
+
 	p := &Plan{Request: req, RequestID: requestID}
 	checks := map[string]string{
 		"k3s_versions":  strings.Join(req.K3s, ","),
@@ -362,30 +370,17 @@ func buildPlan(ctx context.Context, req Request, m *Matrix, now time.Time, reque
 		Repo: m.DTFRepo, Workflow: "release-checks.yaml", Ref: m.DTFRef, Inputs: checks, Gate: true,
 	})
 
-	rcs, warn := qaseRCs(req)
-	p.Warnings = append(p.Warnings, warn...)
-	if len(rcs) > 0 {
-		p.Workflows = append(p.Workflows, workflowDispatch{
-			Repo:     m.DTFRepo,
-			Workflow: qaseWorkflow,
-			Ref:      m.DTFRef,
-			Gate:     true,
-			Inputs: map[string]string{
-				"rcs": strings.Join(rcs, ","), "request_id": requestID, "cycle": now.UTC().Format("January 2006"),
-			},
-		})
-		for _, product := range []string{"rke2", "k3s"} {
-			for _, rc := range rcs {
-				p.QaseTitles = append(p.QaseTitles, qaseRunTitle(product, rc, now))
-			}
-		}
-	}
+	p.addQaseWorkflow(m, now)
 
 	x := &expander{
-		ctx: ctx, m: m, res: res, plan: p,
+		ctx: ctx, m: m, res: res, plan: p, excluded: excluded,
 		params: map[string]jobCheck{}, from: map[string]string{}, failed: map[string]bool{},
 	}
 	x.expandAll(req, now)
+	if len(p.Excluded) > 0 && len(p.Jobs) == 0 && len(p.Blocked) == 0 {
+		return nil, errors.New("skip filters leave no Jenkins jobs for the requested RCs")
+	}
+
 	if err := x.commitBaselines(req, checks); err != nil {
 		return nil, err
 	}
@@ -404,6 +399,27 @@ func buildPlan(ctx context.Context, req Request, m *Matrix, now time.Time, reque
 	})
 
 	return p, nil
+}
+
+func (p *Plan) addQaseWorkflow(m *Matrix, now time.Time) {
+	rcs, warn := qaseRCs(p.Request)
+	p.Warnings = append(p.Warnings, warn...)
+	if len(rcs) > 0 {
+		p.Workflows = append(p.Workflows, workflowDispatch{
+			Repo:     m.DTFRepo,
+			Workflow: qaseWorkflow,
+			Ref:      m.DTFRef,
+			Gate:     true,
+			Inputs: map[string]string{
+				"rcs": strings.Join(rcs, ","), "request_id": p.RequestID, "cycle": now.UTC().Format("January 2006"),
+			},
+		})
+		for _, product := range []string{"rke2", "k3s"} {
+			for _, rc := range rcs {
+				p.QaseTitles = append(p.QaseTitles, qaseRunTitle(product, rc, now))
+			}
+		}
+	}
 }
 
 // qaseRCs returns one "vX.Y.Z-rcN" per version; the Qase script creates runs for both products from each.
@@ -482,11 +498,12 @@ type jobCheck struct {
 
 // expander builds one RC's jobs, checking each jenkins job once per plan.
 type expander struct {
-	ctx    context.Context
-	m      *Matrix
-	res    Resolver
-	plan   *Plan
-	params map[string]jobCheck
+	ctx      context.Context
+	m        *Matrix
+	res      Resolver
+	plan     *Plan
+	params   map[string]jobCheck
+	excluded map[*MatrixJob]string
 
 	// upgrade start by product|tag; "" = unknown
 	from map[string]string
@@ -503,6 +520,11 @@ func (x *expander) expandRC(product, tag string, share map[string]string) []Jenk
 	for i := range x.m.Jobs {
 		mj := &x.m.Jobs[i]
 		if mj.Product != product || (mj.Split != "" && share[mj.Split] != mj.Name) {
+			continue
+		}
+
+		if reason := x.excluded[mj]; reason != "" {
+			x.plan.Excluded = append(x.plan.Excluded, SkippedJob{Path: mj.Name, Version: tag, Reason: reason})
 			continue
 		}
 

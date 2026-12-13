@@ -9,6 +9,32 @@ import (
 	"github.com/rancher/distros-test-framework/internal/pkg/releasebot"
 )
 
+func TestDryRunChecksSkipSelectors(t *testing.T) {
+	t.Setenv(releasebot.SUSELoginEnv, "fmoral")
+	o := &options{
+		message: "v1.35.12-rc3+k3s1", matrixPath: "../../config/releasebot/matrix.yaml",
+		dryRun: true, skipTagCheck: true,
+	}
+	if err := appendSelectors(&o.skipPhases)("k3s:5, "); err == nil {
+		t.Fatal("accepted an empty phase")
+	}
+	o.skipPhases = nil
+	if err := appendSelectors(&o.skipPhases)("k3s:5,1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendSelectors(&o.skipJobNames)("typo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(o); err == nil || !strings.Contains(err.Error(), "unknown --skip-job") {
+		t.Fatalf("dry-run accepted or ignored an unknown job: %v", err)
+	}
+
+	o.message += " --skip-phase k3s:5"
+	if err := run(o); err == nil || !strings.Contains(err.Error(), "separate arguments") {
+		t.Fatalf("accepted a skip option inside -message from an old wrapper: %v", err)
+	}
+}
+
 func TestWiringAppliesDTFRefEnvironment(t *testing.T) {
 	t.Setenv(releasebot.DTFRefEnv, "env-ref")
 	path := filepath.Join(t.TempDir(), "matrix.yaml")

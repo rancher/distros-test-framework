@@ -41,6 +41,10 @@ triage="-triage-local -triage-manifest $P/triage-skill.sha256"
 bumps="-matrix $P/matrix.yaml -bumps-config $P/bumps.yaml"
 check "tok -message v1.37.3-rc1+k3s1 v1.37.3-rc1+rke2r1 -matrix $P/matrix.yaml" dry-run v1.37.3-rc1+k3s1 v1.37.3-rc1+rke2r1
 check "tok -message v1.37.3-rc1+k3s1 baler -dry-run=false -matrix $P/matrix.yaml $triage" run v1.37.3-rc1+k3s1 baler
+tag=v1.35.12-rc3+k3s1
+check "tok -message $tag baler -matrix $P/matrix.yaml -skip-phase 1,k3s:5 -skip-job a,b,c" \
+	dry-run --skip-phase 1 "$tag" --skip-job=a,b baler --skip-phase=k3s:5 --skip-job c
+check "tok -message $tag -dry-run=false -matrix $P/matrix.yaml $triage -skip-phase 5" run "$tag" --skip-phase 5
 check "tok -resume -dry-run=false -matrix $P/matrix.yaml $triage" resume
 check "tok -bumps $bumps -bumps-product rke2" bumps-dry-run rke2
 check "tok -bumps -dry-run=false -poll 30s $bumps $triage" bumps
@@ -52,7 +56,8 @@ check "tok -commit-issues -message " commits
 check "tok -commit-issues -message nov" commits nov
 check "dtf-ref " dtf-ref ""
 
-for bad in "run" "bumps k8s" "bumps accept=" "bumps accept=1,x" "bumps accept=1," "post" "post k3s.md now" "dtf-ref" "nothing"; do
+for bad in "run" "run $tag --skip-phase" "run $tag --skip-job=" "dry-run $tag --skip-pahse 5" "resume --skip-phase 5" \
+	"bumps k8s" "bumps accept=" "bumps accept=1,x" "bumps accept=1," "post" "post k3s.md now" "dtf-ref" "nothing"; do
 	# shellcheck disable=SC2086 # each case is its words
 	if rb $bad >/dev/null 2>&1; then
 		echo "rb $bad: no usage error" >&2

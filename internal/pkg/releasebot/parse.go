@@ -13,6 +13,8 @@ type Request struct {
 	K3s  []string
 	RKE2 []string
 
+	Exclude *JobFilter
+
 	// Baler moves the jobs with a baler path in the matrix (airgap, conformance) to that controller.
 	// BalerUnclear: "baler" came with other words ("do not use baler"), so the request is refused.
 	Baler, BalerUnclear bool
@@ -62,7 +64,9 @@ func (r Request) Without(drop []string) Request {
 		return out
 	}
 
-	return Request{K3s: keep(r.K3s), RKE2: keep(r.RKE2), Baler: r.Baler, BalerUnclear: r.BalerUnclear}
+	r.K3s, r.RKE2 = keep(r.K3s), keep(r.RKE2)
+
+	return r
 }
 
 // Empty reports whether no RC was found.

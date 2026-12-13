@@ -12,6 +12,13 @@ import (
 func main() {
 	o := parseFlags()
 
+	if (len(o.skipPhases) != 0 || len(o.skipJobNames) != 0) &&
+		(o.resume || o.listen || o.bumps || o.bumpsPost != "" || o.commitIssues || o.validate ||
+			o.triageBroker || o.triageBuild != "") {
+		resources.LogLevel("error", "-skip-phase and -skip-job apply only to a new release plan")
+		os.Exit(1)
+	}
+
 	runFn := run
 	switch {
 	// wins over -listen: a deploy check must never connect to Slack

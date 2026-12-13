@@ -572,6 +572,7 @@ $ go run ./cmd/releasebot -message-file req.txt -dry-run=false                  
 | `-dry-run` | `true` | Print the plan only |
 | `-skip-tag-check` | `false` | Do not check tags on GitHub |
 | `-skip-workflows` / `-skip-jobs` | `false` | Run only part of the plan |
+| `-skip-phase` / `-skip-job` | empty | Omit Jenkins phases (e.g. `k3s:5`) or exact matrix job names from a new CLI release. Repeat a flag or use commas. See the [runbook](releasebot-runbook.md#a-in-your-terminal). |
 | `-poll` | `60s` | Jenkins polling interval |
 | `-qase-timeout` | `15m` | How long to wait for the Qase runs to appear |
 | `-listen` | `false` | Serve requests from Slack instead of `-message` (see below) |

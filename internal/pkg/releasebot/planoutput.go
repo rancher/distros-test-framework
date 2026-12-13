@@ -107,6 +107,7 @@ func jobLines(p *Plan, add func(level, format string, args ...any)) {
 	}
 
 	skippedLines(add, "Cannot run, so the plan will not start (%d):", p.Blocked)
+	skippedLines(add, "Excluded by captain (%d):", p.Excluded)
 	skippedLines(add, "Skipped, optional jobs not on jenkins yet (%d):", p.Skipped)
 }
 

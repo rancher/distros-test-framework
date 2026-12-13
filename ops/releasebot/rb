@@ -9,8 +9,10 @@ DTF=${RELEASEBOT_DTF_DIR:-$HOME/suse/distros-test-framework}
 
 usage() {
 	cat >&2 <<'EOF'
-usage: rb dry-run <rc-tag>... [baler]                the release plan: triggers nothing
-       rb run <rc-tag>... [baler]                    run the release
+usage: rb dry-run <rc-tag>... [baler] [filters]      the release plan: triggers nothing
+       rb run <rc-tag>... [baler] [filters]          run the release
+       filters: --skip-phase 5 or k3s:5; --skip-job <matrix-job-name>
+                Repeat a filter or separate its values with commas.
        rb commits [<month>]                          the month's release cycle (default: this one, or
                                                      2026-11, 11, nov): each open issue's status and
                                                      PRs, its backports and their PRs; reads GitHub only
@@ -103,6 +105,33 @@ cleanup_pin() {
 	rm -rf "$tmp" "$work"
 }
 
+release_args() {
+	message='' phases='' jobs=''
+	while [ "$#" -gt 0 ]; do
+		arg=$1
+		shift
+		case "$arg" in
+		--skip-phase | --skip-job)
+			[ "$#" -gt 0 ] || usage
+			value=$1
+			shift
+			;;
+		--skip-phase=* | --skip-job=*)
+			value=${arg#*=}
+			arg=${arg%%=*}
+			;;
+		-*) usage ;;
+		*) message="${message:+$message }$arg"; continue ;;
+		esac
+		case "$value" in '' | -*) usage ;; esac
+		case "$arg" in
+		--skip-phase) phases="${phases:+$phases,}$value" ;;
+		--skip-job) jobs="${jobs:+$jobs,}$value" ;;
+		esac
+	done
+	[ -n "$message" ] || usage
+}
+
 cmd=${1:-}
 if [ $# -gt 0 ]; then
 	shift
@@ -110,20 +139,20 @@ fi
 
 case "$cmd" in
 dry-run | run)
-	if [ $# -eq 0 ]; then
-		usage
-	fi
+	release_args "$@"
+	set -- ${phases:+-skip-phase "$phases"} ${jobs:+-skip-job "$jobs"}
 	warn_dtf_ref
 	if [ "$cmd" = dry-run ]; then
-		with_credentials "$D/releasebot" -message "$*" -matrix "$D/matrix.yaml"
+		with_credentials "$D/releasebot" -message "$message" -matrix "$D/matrix.yaml" "$@"
 	fi
-	awake "$D/releasebot" -message "$*" -dry-run=false -matrix "$D/matrix.yaml" \
-		-triage-local -triage-manifest "$D/triage-skill.sha256"
+	awake "$D/releasebot" -message "$message" -dry-run=false -matrix "$D/matrix.yaml" \
+		-triage-local -triage-manifest "$D/triage-skill.sha256" "$@"
 	;;
 commits)
 	with_credentials "$D/releasebot" -commit-issues -message "$*"
 	;;
 resume)
+	[ $# -eq 0 ] || usage
 	warn_dtf_ref
 	awake "$D/releasebot" -resume -dry-run=false -matrix "$D/matrix.yaml" \
 		-triage-local -triage-manifest "$D/triage-skill.sha256"

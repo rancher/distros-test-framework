@@ -134,6 +134,22 @@ keeps a Mac awake (`caffeinate -i`) and triages failures on the laptop (`-triage
 A release runs from the matrix's `dtfRef`: `rb` warns (also before bumps) when the env file sets
 `RELEASEBOT_DTF_REF`, as every job would run from that branch; `rb dtf-ref ""` clears it.
 
+If someone else is running the K3s Rancher jobs, leave K3s phase 5 out of this release:
+
+```sh
+rb dry-run v1.35.12-rc3+k3s1 --skip-phase k3s:5
+rb run v1.35.12-rc3+k3s1 --skip-phase k3s:5
+```
+
+Confirm `rb --help` lists the filters, then check **Excluded by captain** in the dry-run before starting. Use `k3s:5` to limit the filter to
+K3s. A bare `5` skips phase 5 for every requested product and RC. To omit individual jobs,
+use their exact matrix names, for example `--skip-job k3s-deploy-rancher-community`.
+Both filters accept repeated flags and comma-separated values. An unknown name or phase stops the plan.
+
+If the filters leave no Jenkins jobs across the requested RCs, the bot stops before
+dispatching workflows or creating Qase runs. With jobs left, GitHub and Qase setup proceeds as usual.
+`rb resume` uses the jobs saved at startup.
+
 Type these in the same terminal while it runs:
 
 | Command | Does |

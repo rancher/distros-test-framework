@@ -55,6 +55,11 @@ func run(o *options) error {
 		o.message = string(raw)
 	}
 
+	// Older rb wrappers put every argument in -message, which would silently run the full matrix.
+	if strings.Contains(o.message, "--skip-") {
+		return errors.New("pass skip options as separate arguments and install the rb wrapper from the pinned release")
+	}
+
 	if o.dryRun {
 		if o.resume {
 			return errors.New("-resume carries a run on: it needs -dry-run=false")
@@ -112,7 +117,7 @@ func executeInTerminal(ctx context.Context, o *options, app *releasebot.App) err
 		return terminal.Resume(ctx, app, saved, failures)
 	}
 
-	p, err := app.Prepare(ctx, releasebot.ParseRequest(o.message))
+	p, err := app.Prepare(ctx, o.releaseRequest())
 	if err != nil {
 		return err
 	}
@@ -121,13 +126,22 @@ func executeInTerminal(ctx context.Context, o *options, app *releasebot.App) err
 	return terminal.Execute(ctx, app, p, o.message, failures)
 }
 
+func (o *options) releaseRequest() releasebot.Request {
+	req := releasebot.ParseRequest(o.message)
+	if len(o.skipPhases) != 0 || len(o.skipJobNames) != 0 {
+		req.Exclude = &releasebot.JobFilter{Phases: o.skipPhases, Jobs: o.skipJobNames}
+	}
+
+	return req
+}
+
 // planOnly prints the plan, triggering nothing.
 func planOnly(o *options) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	app := newApp(o)
-	p, err := app.Prepare(ctx, releasebot.ParseRequest(o.message))
+	p, err := app.Prepare(ctx, o.releaseRequest())
 	if err != nil {
 		return err
 	}
