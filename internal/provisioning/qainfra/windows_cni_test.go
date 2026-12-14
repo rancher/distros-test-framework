@@ -50,6 +50,17 @@ func TestValidateWindowsRejectsAirgap(t *testing.T) {
 	}
 }
 
+func TestValidateWindowsRejectsNetworkModules(t *testing.T) {
+	setNodeEnvs(t, map[string]string{"no_of_windows_worker_nodes": "1"})
+	for _, module := range []string{"dualstack", "ipv6only"} {
+		cfg := &driver.InfraConfig{Product: "rke2", CNI: "calico", Module: module, Cluster: &driver.Cluster{}}
+		cfg.InfraProvisioner = &driver.InfraProvisionerConfig{}
+		if err := validateWindowsCNI(cfg); err == nil {
+			t.Fatalf("expected windows+%s to be rejected", module)
+		}
+	}
+}
+
 func TestValidateWindowsFromTFVarsNodes(t *testing.T) {
 	setNodeEnvs(t, nil)
 	clearRuntimeEnvs(t)
