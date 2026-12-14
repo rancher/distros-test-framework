@@ -1,14 +1,20 @@
 package testcase
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
+	"github.com/rancher/distros-test-framework/internal/pkg/logger"
 	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
+
+	"github.com/onsi/gomega"
 )
 
 func ingressKubectl(t *testing.T, ips, services string) {
@@ -18,8 +24,18 @@ func ingressKubectl(t *testing.T, ips, services string) {
 	const script = `#!/bin/sh
 case "$*" in
   "get ingress test-ingress -n test-ingress "*|"get ingress dualstack-ingress -n default "*)
+    if [ -n "$PENDING_MARKER" ] && [ ! -e "$PENDING_MARKER" ]; then
+      : > "$PENDING_MARKER"
+      exit 0
+    fi
     printf '%s' "$INGRESS_IPS" ;;
-  "get services -n kube-system "*) printf '%s' "$SERVICE_IPS" ;;
+  "get services -A "*)
+    if [ -n "$SERVICE_ERROR" ]; then
+      echo "$SERVICE_ERROR" >&2
+      exit 1
+    fi
+    printf '%s' "$SERVICE_IPS" ;;
+  "get services -n kube-system "*) printf '10.43.0.1' ;;
   *) exit 1 ;;
 esac
 `
@@ -30,6 +46,14 @@ esac
 	t.Setenv("PATH", dir)
 	t.Setenv("INGRESS_IPS", ips)
 	t.Setenv("SERVICE_IPS", services)
+	t.Setenv("SERVICE_ERROR", "")
+	t.Setenv("PENDING_MARKER", "")
+}
+
+func dualStackTestProbe() ingressProbe {
+	return ingressProbe{
+		namespace: "default", name: "dualstack-ingress", host: "test1.com", expected: "dualstack-ing-ds", dualStack: true,
+	}
 }
 
 func TestIngressProbeTargets(t *testing.T) {
@@ -37,9 +61,7 @@ func TestIngressProbeTargets(t *testing.T) {
 	cluster := &driver.Cluster{ServerIPs: []string{"<none>", "", "invalid", server}}
 	cluster.Bastion.PublicIPv4Addr = bastion
 	single := ingressProbe{namespace: "test-ingress", name: "test-ingress", host: "foo1.bar.com", expected: "test-ingress"}
-	dual := ingressProbe{
-		namespace: "default", name: "dualstack-ingress", host: "test1.com", expected: "dualstack-ing-ds", dualStack: true,
-	}
+	dual := dualStackTestProbe()
 
 	for _, tc := range []struct {
 		name             string
@@ -57,6 +79,11 @@ func TestIngressProbeTargets(t *testing.T) {
 			"external", dual, "192.0.2.5 2001:db8::1", "10.43.1.2 fd00::2",
 			[]string{bastion, bastion},
 			[]string{"192.0.2.5:80", "[2001:db8::1]:80"},
+		},
+		{
+			"controller outside kube-system", dual, "10.43.1.2 2001:db8::1", "10.43.0.1 10.43.1.2",
+			[]string{server, bastion},
+			[]string{"10.43.1.2:80", "[2001:db8::1]:80"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -96,6 +123,10 @@ func TestIngressProbeFailures(t *testing.T) {
 		{"pending", "  \n", "", "no published IP"},
 		{"invalid address", "bad-address", "", "parse ingress IP"},
 		{"backend starting", "10.43.0.5", "test-ingress\n503", "HTTP 503"},
+		{"empty backend", "10.43.0.5", "200", "HTTP 200 without"},
+		{"empty not found", "10.43.0.5", "404", "HTTP 404"},
+		{"empty unavailable", "10.43.0.5", "503", "HTTP 503"},
+		{"missing status", "10.43.0.5", "test-ingress", "no HTTP status"},
 		{"wrong backend", "10.43.0.5", "other-pod\n200", "without"},
 		{"first address failed", "10.43.0.5 10.43.0.6", "", "SSH failed"},
 	} {
@@ -120,6 +151,91 @@ func TestIngressProbeFailures(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIngressProbeServiceLookupError(t *testing.T) {
+	ingressKubectl(t, "10.43.1.2", "")
+	t.Setenv("SERVICE_ERROR", "cannot list services")
+
+	cluster := &driver.Cluster{ServerIPs: []string{"192.0.2.10"}}
+	cluster.Bastion.PublicIPv4Addr = "192.0.2.11"
+	probe := dualStackTestProbe()
+
+	err := probe.check(t.Context(), cluster, func(context.Context, string, string) (string, error) {
+		t.Fatal("attempted SSH after service lookup failed")
+
+		return "", nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "cannot list services") {
+		t.Fatalf("expected kubectl error, got %v", err)
+	}
+}
+
+func TestIngressProbeRetriesUntilAllAddressesSucceed(t *testing.T) {
+	ingressKubectl(t, "10.43.1.2 fd00::2", "10.43.1.2 fd00::2")
+	t.Setenv("PENDING_MARKER", filepath.Join(t.TempDir(), "seen"))
+	t.Setenv("LOG_LEVEL", "info")
+
+	var output bytes.Buffer
+	log := logger.AddLogger().Logger
+	previous := log.Out
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(previous) })
+
+	cluster := &driver.Cluster{ServerIPs: []string{"192.0.2.10"}}
+	probe := dualStackTestProbe()
+
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		calls := 0
+		probe.verify(gomega.NewWithT(t), cluster, func(_ context.Context, cmd, _ string) (string, error) {
+			calls++
+			if calls == 2 && strings.Contains(cmd, "[fd00::2]") {
+				return "503", nil
+			}
+
+			return "dualstack-ing-ds-pod\n200", nil
+		})
+
+		if elapsed := time.Since(start); calls != 4 || elapsed != 10*time.Second {
+			t.Fatalf("expected retries after a pending IP and a 503, got %d requests in %s", calls, elapsed)
+		}
+	})
+
+	if strings.Count(output.String(), "returned HTTP 200") != 1 {
+		t.Fatalf("expected one success log for both addresses, got %s", output.String())
+	}
+}
+
+func TestIngressProbeDeadlines(t *testing.T) {
+	ingressKubectl(t, "10.43.1.2", "")
+	cluster := &driver.Cluster{ServerIPs: []string{"192.0.2.10"}}
+	probe := ingressProbe{namespace: "test-ingress", name: "test-ingress", host: "foo1.bar.com", expected: "test-ingress"}
+
+	synctest.Test(t, func(t *testing.T) {
+		var failure string
+		g := gomega.NewGomega(func(message string, _ ...int) { failure = message })
+		start := time.Now()
+		calls := 0
+		probe.verify(g, cluster, func(ctx context.Context, _, _ string) (string, error) {
+			calls++
+			if calls > 4 {
+				t.Fatal("continued probing after the overall deadline")
+			}
+
+			<-ctx.Done()
+			if calls == 1 && time.Since(start) != 30*time.Second {
+				t.Fatalf("first attempt canceled after %s", time.Since(start))
+			}
+
+			return "", ctx.Err()
+		})
+
+		if elapsed := time.Since(start); elapsed != 120*time.Second || calls != 4 ||
+			!strings.Contains(failure, "context deadline exceeded") {
+			t.Fatalf("expected timeout at 120s, got %d attempts in %s with %q", calls, elapsed, failure)
+		}
+	})
 }
 
 func TestIngressProbeAgentlessServer(t *testing.T) {
@@ -151,9 +267,7 @@ func TestIngressProbeAgentlessServer(t *testing.T) {
 
 func TestIngressProbeMissingBastion(t *testing.T) {
 	cluster := &driver.Cluster{ServerIPs: []string{"192.0.2.10"}}
-	probe := ingressProbe{
-		namespace: "default", name: "dualstack-ingress", host: "test1.com", expected: "dualstack-ing-ds", dualStack: true,
-	}
+	probe := dualStackTestProbe()
 	ingressKubectl(t, "192.0.2.51", "10.43.1.2")
 
 	run := func(_ context.Context, _, node string) (string, error) {

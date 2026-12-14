@@ -40,7 +40,7 @@ func TestIngress(cluster *driver.Cluster, applyWorkload, deleteWorkload bool) {
 		host:      "foo1.bar.com",
 		expected:  "test-ingress",
 	}
-	probe.verify(cluster)
+	probe.verify(Default, cluster, resources.RunCommandOnNodeContext)
 
 	if deleteWorkload {
 		workloadErr = resources.ManageWorkload("delete", "ingress.yaml")
@@ -56,18 +56,21 @@ type ingressProbe struct {
 	dualStack bool
 }
 
-func (p *ingressProbe) verify(cluster *driver.Cluster) {
-	Eventually(func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+type ingressRunner func(context.Context, string, string) (string, error)
+
+func (p *ingressProbe) verify(g Gomega, cluster *driver.Cluster, run ingressRunner) {
+	ctx, stop := context.WithTimeout(context.Background(), 120*time.Second)
+	defer stop()
+
+	g.Eventually(ctx, func() error {
+		attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 
-		return p.check(ctx, cluster, resources.RunCommandOnNodeContext)
-	}, "120s", "5s").Should(Succeed(), "verify ingress %s/%s", p.namespace, p.name)
+		return p.check(attempt, cluster, run)
+	}).WithPolling(5*time.Second).Should(Succeed(), "verify ingress %s/%s", p.namespace, p.name)
 }
 
-func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster,
-	run func(context.Context, string, string) (string, error),
-) error {
+func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster, run ingressRunner) error {
 	if cluster == nil {
 		return errors.New("cannot probe ingress without an initialized cluster")
 	}
@@ -80,7 +83,7 @@ func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster,
 	// The dual-stack bastion can reach external addresses but has no route to ClusterIPs.
 	var serviceIPs []string
 	if p.dualStack {
-		out, svcErr := resources.RunHostArgsQuietContext(ctx, "kubectl", "get", "services", "-n", "kube-system",
+		out, svcErr := resources.RunHostArgsQuietContext(ctx, "kubectl", "get", "services", "-A",
 			"--kubeconfig", resources.KubeConfigFile, "-o", "jsonpath={.items[*].spec.clusterIPs[*]}")
 		if svcErr != nil {
 			return fmt.Errorf("get ingress controller service IPs: %w", svcErr)
@@ -109,9 +112,10 @@ func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster,
 		if responseErr := p.checkResponse(ip, result); responseErr != nil {
 			return responseErr
 		}
-
-		resources.LogLevel("info", "Ingress %s/%s at %s returned HTTP 200 with %q", p.namespace, p.name, ip, p.expected)
 	}
+
+	resources.LogLevel("info", "Ingress %s/%s at %s returned HTTP 200 with %q",
+		p.namespace, p.name, strings.Join(ips, ", "), p.expected)
 
 	return nil
 }
@@ -149,16 +153,18 @@ func ingressSource(cluster *driver.Cluster, fromBastion bool) (string, error) {
 }
 
 func (p *ingressProbe) checkResponse(ip, result string) error {
+	// SSH trims the leading newline when curl receives an empty body.
 	sep := strings.LastIndexByte(result, '\n')
-	if sep < 0 {
-		return fmt.Errorf("ingress at %s returned no response body", ip)
+	status := result[sep+1:]
+	if len(status) != 3 || strings.Trim(status, "0123456789") != "" {
+		return fmt.Errorf("ingress at %s returned no HTTP status", ip)
 	}
 
-	if status := result[sep+1:]; status != "200" {
+	if status != "200" {
 		return fmt.Errorf("ingress at %s returned HTTP %s", ip, status)
 	}
 
-	if !strings.Contains(result[:sep], p.expected) {
+	if sep < 0 || !strings.Contains(result[:sep], p.expected) {
 		return fmt.Errorf("ingress at %s returned HTTP 200 without %q", ip, p.expected)
 	}
 

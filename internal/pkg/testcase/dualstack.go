@@ -28,7 +28,7 @@ func TestIngressDualStack(cluster *driver.Cluster, deleteWorkload bool) {
 		expected:  "dualstack-ing-ds",
 		dualStack: true,
 	}
-	probe.verify(cluster)
+	probe.verify(Default, cluster, resources.RunCommandOnNodeContext)
 
 	if deleteWorkload {
 		err = resources.ManageWorkload("delete", "dualstack-ingress.yaml")
