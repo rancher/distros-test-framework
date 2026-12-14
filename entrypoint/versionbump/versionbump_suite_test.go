@@ -42,7 +42,7 @@ func TestMain(m *testing.M) {
 
 	customflag.ServiceFlag.TestTemplateConfig.TestFuncNames = customflag.TestCaseNameFlag
 	if customflag.ServiceFlag.TestTemplateConfig.TestFuncNames != nil {
-		addTcFlag()
+		customflag.ValidateTemplateTcs()
 	}
 
 	cfg, err = config.AddEnv()
@@ -77,20 +77,3 @@ var _ = AfterSuite(func() {
 		resources.PrintGetAll()
 	}
 })
-
-func addTcFlag() {
-	customflag.ValidateTemplateTcs()
-
-	testFuncs, err := template.AddTestCases(cluster, customflag.ServiceFlag.TestTemplateConfig.TestFuncNames)
-	if err != nil {
-		resources.LogLevel("error", "error on adding test cases to testConfigFlag: %w", err)
-		return
-	}
-	if len(testFuncs) > 0 {
-		testCaseFlags := make([]customflag.TestCaseFlag, len(testFuncs))
-		for i, j := range testFuncs {
-			testCaseFlags[i] = customflag.TestCaseFlag(j)
-		}
-		customflag.ServiceFlag.TestTemplateConfig.TestFuncs = testCaseFlags
-	}
-}

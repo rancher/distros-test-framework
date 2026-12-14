@@ -1,6 +1,7 @@
 package template
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -59,7 +60,12 @@ func executeTestCombination(template TestTemplate) error {
 
 // AddTestCases returns the test case based on the name to be used as customflag.
 func AddTestCases(cluster *driver.Cluster, names []string) ([]testCase, error) {
+	if cluster == nil {
+		return nil, errors.New("cannot register version bump test cases before cluster setup")
+	}
+
 	tcs := addTestCaseMap(cluster)
+
 	return processTestCaseNames(tcs, names)
 }
 

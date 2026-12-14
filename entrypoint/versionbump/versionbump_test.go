@@ -11,6 +11,7 @@ import (
 	"github.com/rancher/distros-test-framework/internal/pkg/testcase"
 
 	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
 var _ = Describe("Version Bump Template Upgrade:", func() {
@@ -33,6 +34,10 @@ var _ = Describe("Version Bump Template Upgrade:", func() {
 	})
 
 	It("Test Bump version", func() {
+		// Bind callbacks here, after TestMain has initialized the cluster.
+		testFuncs, bindErr := AddTestCases(cluster, ServiceFlag.TestTemplateConfig.TestFuncNames)
+		Expect(bindErr).NotTo(HaveOccurred(), "register version bump test cases")
+
 		Template(cluster, TestTemplate{
 			TestCombination: &RunCmd{
 				Run: []TestMapConfig{
@@ -45,7 +50,7 @@ var _ = Describe("Version Bump Template Upgrade:", func() {
 			},
 			InstallMode: ServiceFlag.InstallMode.String(),
 			TestConfig: &TestConfig{
-				TestFunc:       ConvertToTestCase(ServiceFlag.TestTemplateConfig.TestFuncs),
+				TestFunc:       testFuncs,
 				ApplyWorkload:  ServiceFlag.TestTemplateConfig.ApplyWorkload,
 				DeleteWorkload: ServiceFlag.TestTemplateConfig.DeleteWorkload,
 				WorkloadName:   ServiceFlag.TestTemplateConfig.WorkloadName,
