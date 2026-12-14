@@ -32,11 +32,13 @@ func TestIngressDualStack(cluster *driver.Cluster, deleteWorkload bool) {
 	ingressIPs, err := resources.FetchIngressIP(td.Namespace)
 	Expect(err).NotTo(HaveOccurred(), "Ingress ip is not returned")
 
+	// Curl from a cluster node: traefik publishes its ClusterIP in the ingress status, which the bastion cannot reach.
+	nodeIP := curlNodeIP(cluster)
 	for _, ingressIP := range ingressIPs {
 		if resources.IsIPv6(ingressIP) {
 			ingressIP = resources.EncloseSqBraces(ingressIP)
 		}
-		err = assert.ValidateOnNode(cluster.Bastion.PublicIPv4Addr,
+		err = assert.ValidateOnNode(nodeIP,
 			"curl -sL -H 'Host: test1.com' http://"+ingressIP+"/name.html",
 			td.Expected)
 		Expect(err).NotTo(HaveOccurred())
