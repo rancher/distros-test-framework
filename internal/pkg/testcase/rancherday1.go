@@ -160,7 +160,7 @@ func (r *RancherDay1) RebootHost() {
 	downstream := r.readyDownstream("before the host reboot")
 	// Record every cluster's final state before the reboot changes anything, to compare with the one after.
 	r.waitClustersActive(downstream, "before the host reboot")
-	r.openAndShoot(clusterListPath, "local", "final-cluster-list-before-reboot")
+	r.openAndShoot(clusterListPath, "local", PreRebootShot)
 	ips := append(append([]string{}, r.cluster.ServerIPs...), r.cluster.AgentIPs...)
 	boots := make(map[string]string, len(ips))
 	for _, ip := range ips {
@@ -229,6 +229,9 @@ func (r *RancherDay1) waitClustersActive(clusters map[string]string, when string
 	}, "15m", "15s").Should(Succeed(), "clusters not Active in the cluster list %s", when)
 	resources.LogLevel("info", "Clusters Active %s: %s", when, strings.Join(names, ", "))
 }
+
+// PreRebootShot names the cluster list screenshot taken just before the host reboot.
+const PreRebootShot = "final-cluster-list-before-reboot"
 
 // rebootCmd delays the reboot so the SSH command returns cleanly instead of dying with the connection.
 const rebootCmd = "sudo systemd-run --on-active=5 systemctl reboot"

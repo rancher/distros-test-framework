@@ -229,6 +229,7 @@ Steps run with `ContinueOnFailure`: the import and its upgrade still run when a 
 Artifacts are written to `artifacts/rancherday1/`. Jenkins archives them as build artifacts, except `rancher-access.txt`, which holds the admin password: Jenkins deletes it instead of archiving it. On Jenkins, the admin password is therefore the job's `bootstrapPassword` chart arg, or, if that's unset, Rancher's `bootstrap-secret`.
 - `screenshots/NN-*.png`: the dropdowns, plus every cluster after each successful operation.
 - `kdm-evidence.md`: when every spec that ran passed, a comment to paste into the KDM issue: product, Rancher version, versions tested (and the imported clusters' previous versions), the data.json URL and KDM PR branch, the tests performed, and under each section (Check KDM, Provisioning and snapshots, Import and Upgrade, final cluster list after the reboot) the screenshot files to drag in with the check each one proves. Any failed spec replaces the comment with a "do not post" list of the failures. Both end with a table of every evidence screenshot, its spec and its result. Nothing is posted to GitHub automatically.
+- `kdm-evidence-short.md`: the same pass/fail gate and header (KDM source, Rancher and versions tested), but only three screenshot sections: the create-cluster dropdowns, the imported clusters' upgrade dropdowns, and `NN-final-cluster-list-before-reboot.png`. Its table lists only those screenshots.
 - `debug/NN/`: written per failed spec. It holds:
   - `spec.txt`: the failure message;
   - from the Rancher host cluster:

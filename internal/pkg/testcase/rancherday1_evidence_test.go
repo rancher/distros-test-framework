@@ -115,3 +115,61 @@ func TestWriteEvidenceNothingPassed(t *testing.T) {
 		t.Fatalf("evidence:\n%s", got)
 	}
 }
+
+func TestWriteShortEvidence(t *testing.T) {
+	dir := t.TempDir()
+	shot := func(name string) string { return filepath.Join(dir, "screenshots", name) }
+	specs := []types.SpecReport{
+		evidenceSpec("create", types.SpecStatePassed, shot("02-create-dropdown.png"), shot("03-create-cni-dropdown.png")),
+		evidenceSpec("provision", types.SpecStatePassed, shot("04-custom-provisioned.png")),
+		evidenceSpec("edit dropdown", types.SpecStatePassed, shot("05-import-upgrade-dropdown.png")),
+		evidenceSpec("upgrade", types.SpecStatePassed, shot("06-imported-upgraded.png")),
+		evidenceSpec("reboot", types.SpecStatePassed,
+			shot("07-"+PreRebootShot+".png"), shot("08-rancher-after-host-reboot.png")),
+	}
+	r := &RancherDay1{artifactsDir: dir, rancherVersion: "v2.16.2", RancherDay1Config: RancherDay1Config{
+		Product: "k3s", Version: "v1.37.4-rc1+k3s1", DataURL: "https://example.com/data.json",
+		Targets: []Target{{Version: "v1.37.4-rc1+k3s1"}},
+	}}
+	sections := []EvidenceSection{
+		{Title: "Create cluster dropdown", Specs: []string{"create"}},
+		{Title: "Imported cluster upgrade dropdown", Specs: []string{"edit dropdown"}},
+		{
+			Title: "Final cluster list before the host reboot", Specs: []string{"reboot"},
+			Shot: func(p string) bool { return strings.Contains(p, PreRebootShot) },
+		},
+	}
+	path, err := r.WriteShortEvidence(specs, "K3S", sections)
+	if err != nil || filepath.Base(path) != "kdm-evidence-short.md" {
+		t.Fatalf("WriteShortEvidence = %s, %v", path, err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, want := range []string{
+		"### Create cluster dropdown\n\n- create: `screenshots/02-create-dropdown.png`, " +
+			"`screenshots/03-create-cni-dropdown.png`\n",
+		"### Imported cluster upgrade dropdown\n\n- edit dropdown: `screenshots/05-import-upgrade-dropdown.png`\n",
+		"### Final cluster list before the host reboot\n\n- reboot: `screenshots/07-" + PreRebootShot + ".png`\n",
+		"| `screenshots/07-" + PreRebootShot + ".png` | reboot | passed |",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("short evidence lacks %q:\n%s", want, got)
+		}
+	}
+	for _, bad := range []string{"after-host-reboot", "custom-provisioned", "imported-upgraded", "### Tests performed"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("short evidence contains %q:\n%s", bad, got)
+		}
+	}
+
+	specs[3].State = types.SpecStateFailed
+	if _, err = r.WriteShortEvidence(specs, "K3S", sections); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ = os.ReadFile(path); !strings.Contains(string(b), "**Do not post this run to the KDM issue.**") {
+		t.Errorf("a failed run must block the short comment too:\n%s", b)
+	}
+}

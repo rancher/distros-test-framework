@@ -521,18 +521,32 @@ func writeEvidence(specs types.SpecReports) {
 		{Title: "Check KDM", Specs: each(specCreateDropdown, specImportDropdown)},
 		{Title: "Provisioning Clusters, take and restore snapshots", Specs: each(specProvision, specSnapshot, specRestore)},
 		{Title: "Import and Upgrade", Specs: each(specImport, specUpgrade)},
-		{Title: "Final cluster list after the host reboot", Specs: []string{specReboot}},
+		{Title: "Final cluster list before and after the host reboot", Specs: []string{specReboot}},
+	}
+	// The short comment keeps the three views the KDM issue needs: both dropdowns and the final cluster list.
+	short := []testcase.EvidenceSection{
+		{Title: "Create cluster dropdown", Specs: each(specCreateDropdown)},
+		{Title: "Imported cluster upgrade dropdown", Specs: each(specImportDropdown)},
+		{
+			Title: "Final cluster list before the host reboot", Specs: []string{specReboot},
+			Shot: func(path string) bool { return strings.Contains(path, testcase.PreRebootShot) },
+		},
 	}
 	heading := strings.ToUpper(cfg.Product)
 	if qaseCaseSet == "postrelease" {
 		heading += " POST RELEASE"
 	}
-	path, err := day1.WriteEvidence(specs, heading, sections)
-	if err != nil {
-		resources.LogLevel("warn", "write the KDM evidence: %v", err)
-		return
+	for _, w := range []struct {
+		write    func([]types.SpecReport, string, []testcase.EvidenceSection) (string, error)
+		sections []testcase.EvidenceSection
+	}{{day1.WriteEvidence, sections}, {day1.WriteShortEvidence, short}} {
+		path, err := w.write(specs, heading, w.sections)
+		if err != nil {
+			resources.LogLevel("warn", "write the KDM evidence: %v", err)
+			continue
+		}
+		resources.LogLevel("info", "KDM evidence and issue comment: %s", path)
 	}
-	resources.LogLevel("info", "KDM evidence and issue comment: %s", path)
 }
 
 var _ = AfterSuite(func() {
