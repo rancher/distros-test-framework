@@ -34,10 +34,11 @@ esac
 
 func TestIngressProbeTargets(t *testing.T) {
 	const server, bastion = "192.0.2.10", "192.0.2.11"
-	cluster := &driver.Cluster{ServerIPs: []string{server}}
+	cluster := &driver.Cluster{ServerIPs: []string{"<none>", "", "invalid", server}}
+	cluster.Bastion.PublicIPv4Addr = bastion
 	single := ingressProbe{namespace: "test-ingress", name: "test-ingress", host: "foo1.bar.com", expected: "test-ingress"}
 	dual := ingressProbe{
-		namespace: "default", name: "dualstack-ingress", host: "test1.com", expected: "dualstack-ing-ds", bastion: bastion,
+		namespace: "default", name: "dualstack-ingress", host: "test1.com", expected: "dualstack-ing-ds", dualStack: true,
 	}
 
 	for _, tc := range []struct {
@@ -126,7 +127,7 @@ func TestIngressProbeAgentlessServer(t *testing.T) {
 	probe := ingressProbe{namespace: "test-ingress", name: "test-ingress", host: "foo1.bar.com", expected: "test-ingress"}
 	cluster := &driver.Cluster{
 		ServerIPs: []string{"192.0.2.10"},
-		Config:    driver.Config{ServerFlags: "disable-agent: true"},
+		Config:    driver.Config{ServerFlags: "disable-agent: true # control plane only"},
 	}
 
 	run := func(_ context.Context, _, node string) (string, error) {
@@ -142,7 +143,33 @@ func TestIngressProbeAgentlessServer(t *testing.T) {
 		t.Fatalf("expected a missing node error, got %v", err)
 	}
 
-	cluster.AgentIPs = []string{"192.0.2.12"}
+	cluster.AgentIPs = []string{"<none>", "192.0.2.12"}
+	if err = probe.check(t.Context(), cluster, run); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIngressProbeMissingBastion(t *testing.T) {
+	cluster := &driver.Cluster{ServerIPs: []string{"192.0.2.10"}}
+	probe := ingressProbe{
+		namespace: "default", name: "dualstack-ingress", host: "test1.com", expected: "dualstack-ing-ds", dualStack: true,
+	}
+	ingressKubectl(t, "192.0.2.51", "10.43.1.2")
+
+	run := func(_ context.Context, _, node string) (string, error) {
+		if node != "192.0.2.10" {
+			t.Fatalf("unexpected SSH target %q", node)
+		}
+
+		return "dualstack-ing-ds-pod\n200", nil
+	}
+
+	err := probe.check(t.Context(), cluster, run)
+	if err == nil || !strings.Contains(err.Error(), "bastion") {
+		t.Fatalf("expected the external probe to require a bastion, got %v", err)
+	}
+
+	t.Setenv("INGRESS_IPS", "10.43.1.2")
 	if err = probe.check(t.Context(), cluster, run); err != nil {
 		t.Fatal(err)
 	}

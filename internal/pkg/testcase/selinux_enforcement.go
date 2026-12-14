@@ -12,6 +12,7 @@ import (
 	"github.com/rancher/distros-test-framework/internal/resources"
 
 	. "github.com/onsi/gomega"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -31,28 +32,37 @@ func TestSelinuxEnforcement(cluster *driver.Cluster) {
 	Expect(err).NotTo(HaveOccurred())
 }
 
-// agentDisabled reports whether server_flags really turns the agent off: `disable-agent: true` (YAML, any quoting)
-// or a bare `--disable-agent` CLI flag; `disable-agent: false` is not agentless.
+// Decode the YAML first so comments and block scalars cannot change the selected node.
 func agentDisabled(serverFlags string) bool {
-	for _, raw := range strings.Split(strings.ReplaceAll(serverFlags, `\n`, "\n"), "\n") {
+	flags := resources.NormalizeString(serverFlags)
+	var config struct {
+		DisableAgent string `yaml:"disable-agent"`
+	}
+	if err := yaml.Unmarshal([]byte(flags), &config); err == nil {
+		return agentFlagEnabled(config.DisableAgent)
+	}
+
+	// Legacy configurations also pass server flags as individual CLI arguments.
+	for _, raw := range strings.Split(flags, "\n") {
 		line := strings.TrimSpace(raw)
-		if line == "--disable-agent" || line == "disable-agent" {
-			return true
-		}
-		key, val, ok := strings.Cut(line, ":")
-		if !ok {
-			key, val, ok = strings.Cut(line, "=")
-		}
-		if !ok || strings.TrimLeft(strings.TrimSpace(key), "-") != "disable-agent" {
+		key, value, assigned := strings.Cut(line, "=")
+		if key != "--disable-agent" && key != "disable-agent" {
 			continue
 		}
-		switch strings.ToLower(strings.Trim(strings.TrimSpace(val), `"'`)) {
-		case "true", "yes", "1":
-			return true
-		}
+
+		return !assigned || agentFlagEnabled(strings.Trim(value, `"'`))
 	}
 
 	return false
+}
+
+func agentFlagEnabled(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "yes", "on", "1":
+		return true
+	default:
+		return false
+	}
 }
 
 // checkSelinuxEnforcement runs the per-node checks. agentless (k3s --disable-agent in server_flags) is the only

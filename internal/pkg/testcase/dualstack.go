@@ -26,7 +26,7 @@ func TestIngressDualStack(cluster *driver.Cluster, deleteWorkload bool) {
 		name:      "dualstack-ingress",
 		host:      "test1.com",
 		expected:  "dualstack-ing-ds",
-		bastion:   cluster.Bastion.PublicIPv4Addr,
+		dualStack: true,
 	}
 	probe.verify(cluster)
 

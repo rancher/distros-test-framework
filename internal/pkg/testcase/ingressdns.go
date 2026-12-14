@@ -53,7 +53,7 @@ type ingressProbe struct {
 	name      string
 	host      string
 	expected  string
-	bastion   string
+	dualStack bool
 }
 
 func (p *ingressProbe) verify(cluster *driver.Cluster) {
@@ -68,13 +68,8 @@ func (p *ingressProbe) verify(cluster *driver.Cluster) {
 func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster,
 	run func(context.Context, string, string) (string, error),
 ) error {
-	nodes := cluster.ServerIPs
-	if agentDisabled(cluster.Config.ServerFlags) {
-		nodes = cluster.AgentIPs
-	}
-
-	if len(nodes) == 0 || nodes[0] == "" {
-		return errors.New("no cluster node available for the ingress request")
+	if cluster == nil {
+		return errors.New("cannot probe ingress without an initialized cluster")
 	}
 
 	ips, err := resources.FetchIngressIPs(ctx, p.namespace, p.name)
@@ -84,7 +79,7 @@ func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster,
 
 	// The dual-stack bastion can reach external addresses but has no route to ClusterIPs.
 	var serviceIPs []string
-	if p.bastion != "" {
+	if p.dualStack {
 		out, svcErr := resources.RunHostArgsQuietContext(ctx, "kubectl", "get", "services", "-n", "kube-system",
 			"--kubeconfig", resources.KubeConfigFile, "-o", "jsonpath={.items[*].spec.clusterIPs[*]}")
 		if svcErr != nil {
@@ -95,9 +90,10 @@ func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster,
 	}
 
 	for _, ip := range ips {
-		source := nodes[0]
-		if p.bastion != "" && !slices.Contains(serviceIPs, ip) {
-			source = p.bastion
+		fromBastion := p.dualStack && !slices.Contains(serviceIPs, ip)
+		source, sourceErr := ingressSource(cluster, fromBastion)
+		if sourceErr != nil {
+			return sourceErr
 		}
 
 		cmd, cmdErr := p.curlCommand(ip)
@@ -118,6 +114,38 @@ func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster,
 	}
 
 	return nil
+}
+
+func ingressSource(cluster *driver.Cluster, fromBastion bool) (string, error) {
+	if fromBastion {
+		bastion, err := netip.ParseAddr(strings.TrimSpace(cluster.Bastion.PublicIPv4Addr))
+		if err != nil || !bastion.Is4() || !bastion.IsGlobalUnicast() {
+			return "", errors.New("external dual-stack ingress requires a valid bastion IPv4 address (BASTION_IP)")
+		}
+
+		return bastion.String(), nil
+	}
+
+	nodes := cluster.AgentIPs
+	if !agentDisabled(cluster.Config.ServerFlags) {
+		nodes = clusterNodeIPs(cluster)
+	}
+
+	for _, node := range nodes {
+		addr, err := netip.ParseAddr(strings.TrimSpace(node))
+		if err != nil || !addr.IsGlobalUnicast() {
+			continue
+		}
+
+		// RunCommandOnNodeContext appends :22 to the host.
+		if addr.Is6() {
+			return resources.EncloseSqBraces(addr.String()), nil
+		}
+
+		return addr.String(), nil
+	}
+
+	return "", errors.New("no cluster node with a usable SSH address for the ingress request")
 }
 
 func (p *ingressProbe) checkResponse(ip, result string) error {
