@@ -3,11 +3,14 @@ package releasebot
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -72,7 +75,7 @@ func TestBumpTitlesAndBranches(t *testing.T) {
 		"Backport: https://github.com/rancher/rke2/pull/11776": {0, 11776},
 		"no reference here":                                    {0, 0},
 	} {
-		if issue, pull := ParentOf(body); issue != want[0] || pull != want[1] {
+		if issue, pull, err := parentOf("rancher/rke2", body); err != nil || issue != want[0] || pull != want[1] {
 			t.Fatalf("ParentOf(%q) = %d, %d, want %v", body, issue, pull, want)
 		}
 	}
@@ -143,7 +146,7 @@ func TestBumpChecks(t *testing.T) {
 
 		// What the job runs: its JoinCommands must leave the grep pattern whole.
 		runs := resources.JoinCommands(c.Cmd, " --kubeconfig=k")
-		if strings.HasPrefix(c.Cmd, "kubectl") && !strings.HasSuffix(runs, "| grep rancher/"+strings.Fields(c.What)[0]) {
+		if strings.HasPrefix(c.Cmd, "kubectl") && (!strings.HasSuffix(runs, "$") || strings.Contains(runs, ",")) {
 			t.Fatalf("the job runs %q", runs)
 		}
 	}
@@ -575,9 +578,6 @@ func TestBumpRoutesByCNI(t *testing.T) {
 		paths["rke2-bumps-137"] != "r/generic 63 fmor137r" {
 		t.Fatalf("jobs %v", paths)
 	}
-	if got := cfg.JobPaths(); !slices.Equal(got, []string{"k", "r/generic", "r/canal"}) {
-		t.Fatalf("BusyLimit's job paths: %v", got)
-	}
 	if len(plan.Person) != 1 || plan.Person[0].Number != 65 ||
 		plan.Person[0].Reason != "its checks need both the canal and the cilium install" {
 		t.Fatalf("person %+v", plan.Person)
@@ -982,6 +982,9 @@ func TestPlanBumpsFollowsANewerBump(t *testing.T) {
 	got := map[string]string{}
 	for _, c := range plan.Targets[0].Checks {
 		got[c.What] = c.Expected + " | " + c.Replaced + " | " + c.ReplacedBy
+		if strings.HasPrefix(c.Expected, "rancher/") && c.Replaced != "" && !strings.HasSuffix(c.Cmd, "build20261120$") {
+			t.Fatalf("grep still targets the previous tag: %s", c.Cmd)
+		}
 	}
 	want := map[string]string{
 		"rke2-canal chart 3.33.103-build20261120": "rke2-canal-3.33.103-build20261120.tgz | 3.33.101-build20261120 | " +
@@ -1085,6 +1088,7 @@ func TestResolveParent(t *testing.T) {
 	}
 	for body, want := range map[string]int{
 		"Backport of #14749": 14747, "Backport of #14747": 14747, "Fixed by #14761": 14760, "nothing": 0,
+		"https://github.com/rancher/rke2/issues/14747 K3S-IO/K3S#14770": 14770,
 		"* #14774": 14770, "* #14780": 0,
 	} {
 		if got, err := resolveParent(testContext(t), src, "k3s-io/k3s", body); err != nil || got != want {
@@ -1181,5 +1185,298 @@ func TestBumpedBy(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Errorf("BumpedBy %s = %q, %v; want %s", tc.path, got, err, tc.want)
 		}
+	}
+}
+
+func TestParentRepository(t *testing.T) {
+	const repo = "k3s-io/k3s"
+	src := &fakeBumpSource{}
+	for _, ref := range []string{
+		"https://github.com/rancher/rke2/issues/14747", "rancher/rke2#14747", "https://github.com/other/repo/pull/14761",
+		"[#14747](https://github.com/rancher/rke2/issues/14747)", "`other/repo#14747`",
+	} {
+		pi := &projectIssue{Repo: repo, Number: 9, Title: "[Release-1.36] Bump x", Body: "Backport of " + ref}
+		plan := &BumpPlan{}
+		issue, err := plan.classify(testContext(t), src, &BumpConfig{}, "k3s", pi)
+		if err != nil || issue != nil || len(plan.Person) != 1 {
+			t.Errorf("%s: issue %+v, manual %+v, err %v", ref, issue, plan.Person, err)
+		}
+	}
+}
+
+func TestClosingIssueRepository(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"closingIssuesReferences":{"nodes":[
+		{"number":11,"repository":{"nameWithOwner":"other/repo"}},
+		{"number":22,"repository":{"nameWithOwner":"Rancher/RKE2"}}]}}}}}`)
+	}))
+	defer srv.Close()
+
+	gh := &gitHub{BaseURL: srv.URL, Token: "tok", HTTP: srv.Client()}
+	n, err := gh.ClosingIssue(testContext(t), "rancher/rke2", 10)
+	if err != nil || n != 22 {
+		t.Fatalf("closing issue = %d, %v", n, err)
+	}
+}
+
+func TestOpenBackportsThroughClosedIssue(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Query     string
+			Variables struct{ Number int }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		nodes := ""
+		if strings.Contains(req.Query, "CONNECTED_EVENT") {
+			if req.Variables.Number == 2 {
+				nodes = `{"source":{"number":4,"state":"MERGED","repository":{"nameWithOwner":"rancher/rke2"}}}`
+			}
+		} else {
+			// 1 <- closed 2 <- open 3, and 2's merged PR 4 <- open 5. Both paths loop back to 2.
+			n, state := 2, "CLOSED"
+			switch req.Variables.Number {
+			case 2:
+				n, state = 3, "OPEN"
+			case 4:
+				n, state = 5, "OPEN"
+			}
+
+			nodes = fmt.Sprintf(`{"source":{"number":%d,"title":"[Release-1.36] Bump x","state":%q,
+			"repository":{"nameWithOwner":"rancher/rke2"}}}`, n, state)
+		}
+		_, _ = fmt.Fprintf(w, `{"data":{"repository":{"issueOrPullRequest":{"timelineItems":{"nodes":[%s]}}}}}`, nodes)
+	}))
+	defer srv.Close()
+
+	gh := &gitHub{BaseURL: srv.URL, Token: "tok", HTTP: srv.Client()}
+	ns, err := gh.OpenBackports(testContext(t), "rancher/rke2", 1)
+	if err != nil || !slices.Equal(ns, []int{3, 5}) {
+		t.Fatalf("open backports = %v, %v", ns, err)
+	}
+}
+
+func TestNodeImageFilter(t *testing.T) {
+	checks, _ := imageChecks("+docker.io/rancher/foo:v1.2.3", []string{"foo"})
+	if len(checks) != 1 {
+		t.Fatal(checks)
+	}
+	cmd := resources.JoinCommands(checks[0].Cmd, " --kubeconfig=k")
+	_, filter, ok := strings.Cut(cmd, "| ")
+	if !ok {
+		t.Fatal(cmd)
+	}
+	grep := exec.Command("sh", "-c", filter)
+	grep.Stdin = strings.NewReader("- docker.io/rancher/foo:v1.2.3-rc1\n- docker.io/rancher/foo:v1.2.30\n" +
+		"- docker.io/rancher/foo:v1x2x3\n- docker.io/rancher/foo:v1.2.3\n")
+	out, err := grep.CombinedOutput()
+	if err != nil || string(out) != "- docker.io/rancher/foo:v1.2.3\n" {
+		t.Fatalf("%s: %q, %v", filter, out, err)
+	}
+}
+
+// parentSelectionCases are bodies of backport #11 and the main issue a plan gives it (0: a person).
+var parentSelectionCases = []struct {
+	body string
+	want int
+}{
+	{"Related #30. Backport for #10", 10},
+	{"Related #30. Backport of https://github.com/rancher/rke2/pull/21", 20},
+	{"[Backport #30](https://github.com/other/project/issues/30)", 0},
+	{"[Backport #30](https://github.com/rancher/rke2/issues/10)", 10},
+	{"Related #30. Backport for [the fix](https://github.com/rancher/rke2/issues/10)", 10},
+	{"Related #30. Backport of other/repo#10", 0},
+	{"Related #30. Backport of [#10](https://example.invalid/issues/10)", 0},
+	{"[Backport #30](https://github.com/rancher/rke2/issues/10#issuecomment-123)", 10},
+	{"Backport for #10, #30", 0},
+	{"Backport for #10 / #30", 0},
+	{"Backport for #10/#30", 0},
+	{"Backport of #10. Backport of #30", 0},
+	{"Backport for #10 and #30", 0},
+	{"#30 or #10", 0},
+	{"Backport: #10. Backport of rancher/rke2#10", 10},
+	{"Related #30. Backport of issue #10", 10},
+	{"Backport of issue #10 and issue #30", 0},
+	{"Backport of issue #10 and PR #30", 0},
+	{"[Backport #30][fix]\n\n[fix]: https://github.com/rancher/rke2/issues/10", 0},
+	{"[Backport #30]\n\n[backport #30]: https://github.com/rancher/rke2/issues/10", 0},
+	{"[Backport\n#30][fix]\n\n[fix]: https://github.com/rancher/rke2/issues/10", 0},
+	{"[Backport\n#30](https://github.com/other/project/issues/10)", 0},
+	{"[Backport\n#30](https://github.com/rancher/rke2/issues/10)", 10},
+	{"Backport of **#10** and **#30**", 0},
+	{"Backport of `#10` and `#30`", 0},
+	{"Related #30. Backport for _#10_", 10},
+	{"Related #30. Backport for __rancher/rke2#10__", 10},
+	{"[Backport #30\n](https://github.com/rancher/rke2/issues/10)", 10},
+	{"[Backport #30\r\n](https://github.com/rancher/rke2/issues/10)", 10},
+	{"[Backport\r\n#30](https://github.com/other/project/issues/10)", 0},
+	{"[Draft\n\nBackport for #10\n\n[Related](https://github.com/rancher/rke2/issues/30)", 10},
+	{"[Draft\r\n\r\nBackport for #10\r\n\r\n[Related](https://github.com/rancher/rke2/issues/30)", 10},
+	{"[Backport #30 [Release-1.37]](https://github.com/rancher/rke2/issues/10)", 10},
+	{"[Backport #30 [Release-1.37]](https://github.com/other/project/issues/10)", 0},
+	{"<a href=\"https://github.com/rancher/rke2/issues/10\">Backport #30</a>", 0},
+	{"Backport for #10, see [the notes][1].\n\n[1]: https://example.invalid/notes", 0},
+	{"Related #30. Backport for [the fix](/rancher/rke2/issues/10)", 10},
+	{"Backport for [the fix](/rancher/rke2/issues/30)", 30},
+	{"Related #30. Backport for [the fix](https://example.invalid/issues/10)", 0},
+	{"Related #30. See [the notes](https://example.invalid/notes)", 30},
+	{"[Backport #30]\n\n> [Backport #30]: https://github.com/rancher/rke2/issues/10", 0},
+	{"Related #10. Old example: `[Backport](https://github.com/rancher/rke2/issues/30)`", 10},
+	{"Backport for #10\n\n```\nBackport for #30\n```", 10},
+	{"Backport fix for Bump `traefik` to v3\n\n* #10", 10},
+	{"Backport for #10 <!-- Backport for #30 -->", 10},
+	{"\\[Backport #30\\](https://github.com/rancher/rke2/issues/10)", 0},
+	{"Related #30. Backport for https://github.com/rancher/rke2/issues/10", 10},
+	{"Related #30. Backport for <https://github.com/rancher/rke2/issues/10>", 10},
+	{"Related #30. Backport for https://example.invalid/issues/10", 0},
+	{"Related #30. Backport for <https://example.invalid/issues/10>", 0},
+	{"Related #10.\n\nOld example:\n\n    Backport for #30", 10},
+	{"Related #10.\n\nOld example:\n\n    [Backport](https://github.com/rancher/rke2/issues/30)", 10},
+	{"Related #30.\n\nBackport fix for Bump `traefik` to v3\n\n* #10", 0},
+	{"Related #30.\n\nBackport fix for Bump `traefik` to v3\n\n* `#10`", 0},
+	{"Related #30. Backport for `#10`", 0},
+	{"Related #30. Backport for <b>#10</b>", 10},
+	{"<p>Backport for #10</p>", 0},
+	{"[Backport #30 [Release-1.37]](/rancher/rke2/issues/10)", 10},
+	{"Related #30. Backport for `issue #10`", 0},
+	{"Related #30. Backport for `#10 and #20`", 0},
+	{"Backport for:\n\n1. #10", 10},
+	{"Backport for:\n\n1. #10\n2. #30", 0},
+	{"Backport for:\n\n1. #10 (chart)\n2. #30 (images)", 0},
+	{"Backport for:\n\n* #10\n* #30", 0},
+	{"Backport for:\n\n- [First](/rancher/rke2/issues/10)\n- [Second](/rancher/rke2/issues/30)", 0},
+	{"Backport for #10.\n\nOther checks:\n\n* verify version\n* read #30", 10},
+	{"Backport for ~~#30~~ #10", 0},
+	{"Backport for ~~[old](/rancher/rke2/issues/30)~~ [current](/rancher/rke2/issues/10)", 0},
+	{"Backport for #30.\n\nCorrection: use `#10` instead.", 0},
+	{"Bundle also includes `#10`.\n\nBackport for #30.", 0},
+	{"Backport for #30.\n\n<p>Correction: use #10 instead.</p>", 0},
+	{"Backport for &#35;10", 10},
+	{"Backport for &#x23;10", 10},
+	{"Related #30.\n\nBackport fix for Bump traefik to v3\n\n* ~~#10~~", 0},
+	{"Related #30.\n\nBackport fix for Bump traefik to v3\n\n* ~~[source](/rancher/rke2/issues/10)~~", 0},
+	{"~~Backport for #10~~\n\nRelated #30.", 0},
+	{"~~Backport for #10~~", 0},
+	{"~~[Backport](/rancher/rke2/issues/10)~~\n\nRelated #30.", 0},
+	{"~~Backport for #30~~\n\nBackport for #10", 10},
+	{"Backport for ~~#30~~\n\nBackport for #10", 0},
+	{"~~Pending~~\n\nBackport for #10.", 10},
+	{"~~Pending~~\n\n#10", 10},
+	{"Bump the chart version.", 10},
+}
+
+func TestBumpParentSelection(t *testing.T) {
+	for _, tc := range parentSelectionCases {
+		t.Run(tc.body, func(t *testing.T) {
+			src := planSource()
+			src.issues["rancher/31"][1].Body = tc.body
+			cfg := &BumpConfig{PrefixBase: "fmor", Jobs: map[string]string{"rke2": "r"}}
+			plan, err := PlanBumps(testContext(t), src, cfg, "2026-11")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			parent := 0
+			for _, group := range plan.Groups {
+				for _, bp := range group.Backports {
+					if bp.Number == 11 {
+						parent = group.Main.Number
+					}
+				}
+			}
+			manual := slices.ContainsFunc(plan.Person, func(p BumpProblem) bool { return p.Number == 11 })
+			if parent != tc.want || manual != (tc.want == 0) {
+				t.Fatalf("parent #%d, manual %v, want #%d (0 means manual)", parent, manual, tc.want)
+			}
+		})
+	}
+}
+
+func TestOpenBackportsSharedPR(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = fmt.Fprint(w, `{"title":"Bump x"}`)
+			return
+		}
+		var req struct {
+			Query     string
+			Variables struct{ Number int }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+
+		n := req.Variables.Number
+		nodes := ""
+		switch {
+		case strings.Contains(req.Query, "CONNECTED_EVENT") && (n == 10 || n == 20):
+			nodes = `{"source":{"number":50,"state":"MERGED","merged":true,"mergeCommit":{"oid":"sha"},
+				"repository":{"nameWithOwner":"rancher/rke2"}}}`
+		case !strings.Contains(req.Query, "CONNECTED_EVENT") && n == 50:
+			nodes = `{"source":{"number":21,"title":"[Release-1.36] Bump x","state":"OPEN",
+				"body":"Related #10. Backport for #20","repository":{"nameWithOwner":"rancher/rke2"}}}`
+		}
+		_, _ = fmt.Fprintf(w, `{"data":{"repository":{"issueOrPullRequest":{"timelineItems":{"nodes":[%s]}}}}}`, nodes)
+	}))
+	defer srv.Close()
+
+	gh := &gitHub{BaseURL: srv.URL, Token: "tok", HTTP: srv.Client()}
+	for main, want := range map[int][]int{10: nil, 20: {21}} {
+		got, err := gh.OpenBackports(testContext(t), "rancher/rke2", main)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("open backports of #%d = %v, %v, want %v", main, got, err, want)
+		}
+	}
+}
+
+func TestAmbiguousBumpParents(t *testing.T) {
+	src := planSource()
+	board := src.issues["rancher/31"]
+	board[1].Body = ""
+	src.issues["rancher/31"] = append(board, projectIssue{Repo: "rancher/rke2", Number: 90, Title: board[0].Title})
+	src.backports[40][0].Body = ""
+	src.backports[20] = []projectIssue{src.backports[40][0]}
+
+	cfg := &BumpConfig{PrefixBase: "fmor", Jobs: map[string]string{"rke2": "r"}}
+	plan, err := PlanBumps(testContext(t), src, cfg, "2026-11")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// #11 has two matching main titles, so neither main issue may close while it is open.
+	for _, g := range plan.Groups {
+		if (g.Main.Number == 10 || g.Main.Number == 90) && !slices.Contains(g.Unresolved, 11) {
+			t.Errorf("#%d can close while #11 may be its backport", g.Main.Number)
+		}
+	}
+
+	// #11 has two matching main titles. Off-board #41 was discovered through two different mains.
+	for _, n := range []int{11, 41} {
+		if !slices.ContainsFunc(plan.Person, func(p BumpProblem) bool { return p.Number == n }) {
+			t.Errorf("#%d should need a person", n)
+		}
+		for _, g := range plan.Groups {
+			if slices.ContainsFunc(g.Backports, func(b *BumpIssue) bool { return b.Number == n }) {
+				t.Errorf("ambiguous #%d attached to #%d", n, g.Main.Number)
+			}
+		}
+	}
+}
+
+func TestClosingIssueAmbiguous(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"data":{"repository":{"pullRequest":{"closingIssuesReferences":{"nodes":[
+		{"number":10,"repository":{"nameWithOwner":"rancher/rke2"}},
+		{"number":20,"repository":{"nameWithOwner":"rancher/rke2"}}]}}}}}`)
+	}))
+	defer srv.Close()
+
+	gh := &gitHub{BaseURL: srv.URL, Token: "tok", HTTP: srv.Client()}
+	n, err := gh.ClosingIssue(testContext(t), "rancher/rke2", 50)
+	if n != 0 || !errors.Is(err, errAmbiguousParent) {
+		t.Fatalf("closing issue = %d, %v", n, err)
 	}
 }

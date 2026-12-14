@@ -69,7 +69,7 @@ func (f *fakeCycleSource) timelinePulls(_ context.Context, _ string, n int) ([]P
 	return f.pulls[n], nil
 }
 
-func (f *fakeCycleSource) backportsReferencing(_ context.Context, _ string, refs []int, open bool) ([]projectIssue, error) {
+func (f *fakeCycleSource) backportsReferencing(_ context.Context, _ string, refs []int) ([]projectIssue, error) {
 	var found []projectIssue
 	for _, ref := range refs {
 		for _, n := range f.backports[ref] {
@@ -77,9 +77,7 @@ func (f *fakeCycleSource) backportsReferencing(_ context.Context, _ string, refs
 			if f.state(n).Closed {
 				state = "CLOSED"
 			}
-			if !open || state == "OPEN" {
-				found = append(found, projectIssue{Number: n, Body: f.bodies[n], State: state})
-			}
+			found = append(found, projectIssue{Number: n, Body: f.bodies[n], State: state})
 		}
 	}
 

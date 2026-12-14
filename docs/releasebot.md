@@ -207,10 +207,10 @@ run (1016), and for `K3S September 2026 Patch Validation for v1.35.9+k3s1` only 
 ### Jenkins matrix
 
 `config/releasebot/matrix.yaml` lists controllers (URL + `maxConcurrent`) and job templates.
-A controller's optional `idleMaxConcurrent` (10 on Mower and Baler) raises its limit while no other
-build at all runs there (a person's included); while another bot's builds run there the CLI and bump
-runs drop to 4. Both are checked before a trigger, at most every 2 minutes; an unreadable list never
-raises the limit.
+The CLI and bump runs can start up to `idleMaxConcurrent` builds (10 on Mower and Baler)
+when no other builds are running. A manual build keeps the normal limit in effect. If another
+bot has a build running or Jenkins cannot list bot builds, the limit drops to 4. The bot
+checks before each trigger and caches the counts for two minutes.
 Unknown keys are rejected when the matrix loads, so a typo such as `depends_on` fails instead of
 silently dropping a dependency.
 Each template runs once per RC of its product. In params:
@@ -672,9 +672,10 @@ $ ( set -a; . ~/.config/releasebot/releasebot.env; set +a; export CLAUDE_SANDBOX
 - **Interrupt and resume.** Ctrl-C, a crash or a reboot leaves the run saved in `cli-run.json`;
   builds already started keep running on Jenkins. The same command with `-resume` instead of
   `-message` carries it on: it follows those builds (nothing is triggered twice) and runs the rest.
-  While a run is saved, a new execution refuses, so builds are never started twice. A run that may
-  have dispatched workflows without following them (a dispatch failed part-way) or that left builds
-  in unknown state stays saved too: check GitHub Actions, Qase and Jenkins, then remove the file.
+  A saved run blocks new runs. If workflow dispatch stopped partway through, check GitHub
+  Actions and Qase before removing the file. If the watch period expired, `-resume` won't
+  restart polling for those builds. Check them in Jenkins and remove the file only after
+  confirming they have stopped.
 - **Triage.** `-triage-local` runs it in the same process, one at a time, with the captain's own
   Bedrock sign-in. When the sign-in expires (8 hours by default) the triage runs
   `claude-sandbox bedrock login`, which opens the sign-in page in the laptop's browser and shows the
@@ -711,13 +712,21 @@ $ ( set -a; . ~/.config/releasebot/releasebot.env; set +a
 - **Which issues.** The "To Test" column of K3s Development (`k3s-io` project 6) and RKE2
   Development (`rancher` project 31). A title starting with Bump, Update or Upgrade (after an
   optional `[Release-1.3x]`) is a bump; the other issues are listed and left alone. A backport
-  belongs to the main issue its body names (an issue, or the pull request that closes it, and past
-  every backport it names, to the end of the chain: k3s#14753 names #14749), else to the main issue with the same title;
-  one with neither goes to "needs a person". The backports of
-  a To Test main issue are also found on GitHub (open `[Release-1.x]` issues referencing it or its
-  pull request), in any column: the team often moves only the main issue, so its backports stay in
-  Working; they are classified like the board's and marked "not in To Test". The plan lists every
-  main issue with each backport and what the run does with it (validate or person).
+  points to its main issue directly or through other backports and merged pull requests.
+  In `Related #30. Backport for #10`, the bot uses #10. For Markdown links, it reads the
+  issue number and repository from the destination. The bot parses the body as GitHub Flavored
+  Markdown. It resolves `/<owner>/<repo>/issues/<n>` as GitHub does and ignores code examples and
+  HTML comments. A reference shown only as code goes to manual review, and so does a backport
+  phrase that names a link to another site, struck-through text or a list of several items.
+  A struck-through reference elsewhere also goes to manual review, unless a new backport phrase
+  replaces it: `~~Backport for #30~~ Backport for #10` uses #10. Reference-style links, HTML
+  anchors and escaped link syntax also go to manual review. If the parent is ambiguous or
+  belongs to another repository, the bot asks for manual review. With no reference, the bot
+  can use a matching title only when it identifies a single main issue.
+  For each main issue in To Test, the bot also looks for open
+  `[Release-1.x]` backports in other columns. It applies the same checks to these issues
+  and marks them "not in To Test". The plan lists which backports the bot can validate
+  and which need a person.
 - **Only a bump.** A backport is validated when its merged pull request into its release branch
   changes nothing but versions: removed and added lines match once versions and image tags are
   masked (the rest of an image's line too, so `privileged: true` next to a new tag is caught), an
@@ -730,6 +739,8 @@ $ ( set -a; . ~/.config/releasebot/releasebot.env; set +a
   by its `chart-url` in the bundled chart file (`/var/lib/rancher/rke2/data/*/charts/<chart>.yaml`,
   there whether or not the chart is enabled); a K3s chart URL in `manifests/*.yaml` on the server
   manifest; an image tag of a default image (`defaultImages` in `bumps.yaml`) on the node's images.
+  The bot requires the exact image tag in the console output. For example, `v1.2.3-rc1`
+  fails a check for `v1.2.3`.
   An image the install does not run (metrics-server's addon-resizer, Cilium's envoy, hubble and
   cloud operators, all shipped disabled) is read from the values of the RKE2 chart the same pull
   request bumps for it (the only one, or the one named after the image: `hardened-traefik` in
@@ -773,10 +784,11 @@ $ ( set -a; . ~/.config/releasebot/releasebot.env; set +a
   3.33.101-build20261120 (bumped again by rancher/rke2#11949 on release-1.34)". Several versions in
   that place, or an older or incomparable one, send the issue to a person at plan time and out of
   the job: the issue's old tag could still be on the node and match.
-- **Mower load.** At most 6 bump builds run at a time on Mower (10 while nothing else runs there),
-  4 while another bot's builds run there: every build the bot starts (any mode, any captain) gets the description `releasebot`, and
-  only those count, not a person's builds (counted before a trigger, at most every 2 minutes, by
-  job: a build of ours still in the queue does not hide another bot's).
+- **Mower load.** The normal limit is 6 builds. It rises to 10 on an idle controller and
+  drops to 4 when another captain's bot has a build running. The bot marks builds with the
+  description `releasebot` as soon as it gets a build URL, including after queue recovery.
+  It compares full build URLs. A queued job takes one slot even if another captain is
+  running the same job.
 - **Accept first.** With `-dry-run=false` the bot prints the bump issues it found and starts
   nothing until the captain types `yes`. During the run the terminal commands, Ctrl-C and `-resume`
   work as for a release (the run is saved in `bumps-run.json` next to `cli-run.json`). A saved bump
@@ -805,17 +817,34 @@ $ ( set -a; . ~/.config/releasebot/releasebot.env; set +a
   same month writes `-2`, `-3` and so on: an earlier MD, posted or not, is never overwritten. If reading the consoles or writing the MDs fails after the
   run ended, the run is kept in `bumps-run-plan.json`: `-bumps -dry-run=false -resume` writes them
   again, and a new bump run refuses until then.
-- **Posting.** Only `-bumps-post <md>`, after the captain read the file and typed `yes`: the
-  section on the main issue, "Validated here: <link>" on each backport, and with `-bumps-close`
-  the validated backports closed. The main issue closes only when no backport of it is open: none
-  of its To Test backports is left out (the section's `open=` list is empty), and GitHub shows no
-  other open `[Release-1.x]` issue referencing it or its pull requests (one still In Progress, off
-  the board). Before anything, every number in the file must be an issue (not a pull request).
+- **Posting.** Review the report and run `-bumps-post <md>`. If the file changes between
+  the preview and your `yes`, the bot stops before posting. Review the new file and run
+  the command again. The bot checks each target and reads the backport references again.
+  If a reference is ambiguous, points outside the repository or names a different main
+  issue, the bot stops before posting. When a backport's body leads to no main issue, posting
+  applies the plan's rules again. A backport in To Test needs exactly one To Test main issue
+  with its title. A backport in another column needs exactly one To Test main issue that GitHub
+  lists it under. On a retry, a backport this section already closed skips only these
+  fallbacks. If its body names another main issue, the post still stops. If the checks pass,
+  the bot posts the section on the main issue and adds "Validated here: <link>" to each
+  validated backport.
+  With `-bumps-close`, it closes those backports. The main issue stays open if the report's
+  `open=` list has any entries, if GitHub shows an open backport (a reopened validated one
+  too), or if To Test has an open backport with its title and no other parent. Closing needs
+  read access to the To Test board, and the bot checks it before the first write. The check follows
+  nested backports through closed issues and merged pull requests, including off-board issues.
+  If two issues share a PR, a backport that names one of them blocks only that issue.
+  If the bot cannot tell which issue owns an open backport, it keeps both issues open.
+  A backport whose title matches several main issues is in the `open=` list of each.
   The prompt counts the backports validated on a commit build only (`commit=` in the section), to
   run again on the RC. `<md>.posted.json` records each step, a hidden marker in each comment finds
   one whose reply was lost, and a lock keeps two posts of one file apart, so nothing posts twice; a
   section whose results changed (a later run of the month) is a new comment, and new backports
   link to it.
+  Earlier builds recorded backport steps without the main issue (`close <repo>#<n>` instead of
+  `close <repo>#<n> for #<main>`). A retry of such a partial post repeats those steps, and a
+  closed backport whose body names no parent may fail the parent check. Check on GitHub that
+  every backport of the main issue is closed, then close the main issue by hand.
 
 ### Commit check (`-commit-issues`)
 
@@ -952,9 +981,10 @@ plan. Start with `-listen -dry-run=false` to run them.
    may still be running, so they keep their Jenkins slot and have no result yet: their dependents
    wait. The run checks them every 5 minutes. When one is seen finishing, its slot is freed, the
    thread is told, and its result is handled like any other (a success lets the next phase run, a
-   failure is triaged). A build Jenkins still reports as running is never given up; one Jenkins
-   has not answered for in 4 hours (or a lost trigger with no URL to check) is: its slot is freed
-   and it fails its dependents. `status` counts them as "in unknown state (watched)". Nothing
+   failure is triaged). Every successful poll resets the four-hour watch period, even across
+   a restart. For a lost trigger with no URL, the period starts when the trigger was lost.
+   After four hours without an answer the bot releases the slot and fails dependent jobs.
+   `status` counts them as "in unknown state (watched)". Nothing
    blocks other plans: a run that fails or stops part-way says so in its thread (asking again may
    dispatch workflows or create Qase runs again, so check first).
 6. **Restarts.** Every run is saved in `-state-file` before it starts and at each change: its

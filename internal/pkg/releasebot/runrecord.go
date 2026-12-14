@@ -79,6 +79,7 @@ type JobRecord struct {
 	Err      string     `json:"error,omitempty"`
 	Summary  string     `json:"summary,omitempty"`
 	Since    time.Time  `json:"since,omitzero"`
+	LastSeen time.Time  `json:"last_seen,omitzero"`
 
 	// Unknown keeps a finished job's "build may still run" class across a restart (Err is only text).
 	Unknown bool `json:"unknown,omitempty"`
@@ -103,7 +104,7 @@ func (st *runState) records() []JobRecord {
 			rec := JobRecord{Job: r.job, QueueURL: r.queueURL, BuildURL: r.buildURL, State: jobQueued}
 			switch {
 			case r.abandoned:
-				rec.State, rec.Since = jobUnknown, r.since
+				rec.State, rec.Since, rec.LastSeen = jobUnknown, r.since, r.seen
 				if r.err != nil {
 					rec.Err = r.err.Error()
 				}
@@ -204,7 +205,7 @@ func (s *Scheduler) seed(st *runState, recs []JobRecord, now time.Time) {
 				since, reason = now, fmt.Errorf("%w: the bot restarted while triggering it", errStateUnknown)
 			}
 			s.Capacity.take(ctrl)
-			r := &running{job: rec.Job, queueURL: rec.QueueURL, buildURL: rec.BuildURL}
+			r := &running{job: rec.Job, queueURL: rec.QueueURL, buildURL: rec.BuildURL, seen: rec.LastSeen}
 			s.abandon(r, ctrl, since, reason)
 			st.active[ctrl] = append(st.active[ctrl], r)
 		case jobTriaging:

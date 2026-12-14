@@ -254,6 +254,9 @@ func writeSectionHeader(b *strings.Builder, g *BumpGroup, done []*BumpIssue, val
 			commit = append(commit, strconv.Itoa(bp.Number))
 		}
 	}
+	for _, n := range g.Unresolved {
+		open = append(open, strconv.Itoa(n))
+	}
 
 	fmt.Fprintf(b, "\n# %s#%d %s\n\n", g.Main.Repo, g.Main.Number, g.Main.Title)
 	fmt.Fprintf(b, "%s%s#%d backports=%s open=%s commit=%s -->\n", sectionStart, g.Main.Repo, g.Main.Number,

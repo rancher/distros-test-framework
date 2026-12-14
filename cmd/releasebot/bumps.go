@@ -132,7 +132,7 @@ func bumpTerminal(
 		terminal.In = in
 	}
 
-	limit, limitErr := app.ControllerBusyLimit(cfg.Controller, cfg.JobPaths(), 4)
+	limit, limitErr := app.ControllerBusyLimit(cfg.Controller, 4)
 	if limitErr != nil {
 		return nil, nil, limitErr
 	}
@@ -382,5 +382,5 @@ func postBumps(o *options) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	return newApp(o).PostBumpMD(ctx, o.bumpsPost, o.bumpsClose)
+	return newApp(o).PostBumpMD(ctx, o.bumpsPost, raw, o.bumpsClose)
 }

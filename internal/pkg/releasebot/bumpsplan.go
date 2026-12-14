@@ -2,6 +2,7 @@ package releasebot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -86,7 +87,7 @@ func PlanBumps(ctx context.Context, src bumpSource, cfg *BumpConfig, month strin
 			for _, bp := range g.Backports {
 				plan.Person = append(plan.Person, BumpProblem{
 					Repo: bp.Repo, Number: bp.Number, Title: bp.Title,
-					Reason: "no main issue: its body names none and no To Test issue has its title",
+					Reason: "no main issue could be identified uniquely",
 				})
 			}
 			continue
@@ -117,9 +118,12 @@ type parentSource interface {
 // resolveParent is the main issue a backport's body leads to, through the PRs and backports it names (k3s#14753
 // names #14749) however long the chain; 0 when it leads nowhere or back to a number already passed.
 func resolveParent(ctx context.Context, src parentSource, repo, body string) (int, error) {
-	issue, pull := ParentOf(body)
+	issue, pull, err := parentOf(repo, body)
 	visited := map[int]bool{}
 	for {
+		if err != nil {
+			return 0, err
+		}
 		if issue == 0 && pull > 0 {
 			closed, closingErr := src.ClosingIssue(ctx, repo, pull)
 			if closingErr != nil {
@@ -141,7 +145,7 @@ func resolveParent(ctx context.Context, src parentSource, repo, body string) (in
 		case BranchOf(title) == "":
 			return issue, nil
 		default:
-			issue, pull = ParentOf(next)
+			issue, pull, err = parentOf(repo, next)
 		}
 	}
 }
@@ -153,6 +157,10 @@ func (plan *BumpPlan) classify(
 ) (*BumpIssue, error) {
 	issue, problem, checkErr := classifyBump(ctx, src, cfg, product, pi)
 	switch {
+	case errors.Is(checkErr, errForeignParent), errors.Is(checkErr, errAmbiguousParent):
+		plan.Person = append(plan.Person, BumpProblem{
+			Repo: pi.Repo, Number: pi.Number, Title: pi.Title, Reason: checkErr.Error(),
+		})
 	case checkErr != nil:
 		return nil, checkErr
 	case problem != nil && issue == nil:
@@ -178,6 +186,7 @@ func offBoardBackports(
 	}
 
 	var found []*BumpIssue
+	parents := parentCandidates{}
 	for _, main := range bumps {
 		if main.Branch != "" {
 			continue
@@ -190,6 +199,7 @@ func offBoardBackports(
 		for i := range backports {
 			pi := &backports[i]
 			key := fmt.Sprintf("%s#%d", pi.Repo, pi.Number)
+			parents.add(key, main.Number)
 			if known[key] || !IsBumpTitle(pi.Title) {
 				continue
 			}
@@ -203,11 +213,13 @@ func offBoardBackports(
 				continue
 			}
 			issue.OffBoard = true
-			if issue.Parent == 0 {
-				// found through it
-				issue.Parent = main.Number
-			}
 			found = append(found, issue)
+		}
+	}
+
+	for _, issue := range found {
+		if issue.Parent == 0 {
+			issue.Parent = parents.unique(fmt.Sprintf("%s#%d", issue.Repo, issue.Number))
 		}
 	}
 
@@ -630,7 +642,12 @@ func replaceCheck(ctx context.Context, src bumpSource, t *BumpTarget, issue *Bum
 
 	c.Replaced, c.ReplacedBy = f[2], by
 	c.What = strings.Replace(c.What, f[2], newer, 1)
-	c.Expected = strings.Replace(c.Expected, f[2], newer, 1)
+	if f[1] == "image" && strings.HasPrefix(c.Expected, "rancher/") {
+		check := nodeImageCheck(f[0], newer)
+		c.Cmd, c.Expected = check.Cmd, check.Expected
+	} else {
+		c.Expected = strings.Replace(c.Expected, f[2], newer, 1)
+	}
 
 	return nil
 }

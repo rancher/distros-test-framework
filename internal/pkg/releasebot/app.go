@@ -116,7 +116,7 @@ type hooks struct {
 	Go    <-chan struct{}
 
 	// LimitFor sets a controller's limit before each trigger (Scheduler.LimitFor); may be nil.
-	LimitFor func(controller string, configured, ours int) int
+	LimitFor BuildLimit
 }
 
 func (h *hooks) save(p *Progress) error {

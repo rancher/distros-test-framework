@@ -251,6 +251,70 @@ func TestTerminalRunKeepsATypedStop(t *testing.T) {
 	}
 }
 
+// A typed stop reaches the run at once, even while a save holds the state lock, so no job starts
+// behind it.
+func TestTerminalStopSignalsDuringASave(t *testing.T) {
+	in, typed := io.Pipe()
+	defer typed.Close()
+	term := &TerminalRun{StatePath: filepath.Join(t.TempDir(), "cli-run.json"), In: in, Out: &syncBuffer{}}
+	saved := &SavedTerminalRun{Version: stateVersion, Request: "v1"}
+
+	err := term.drive(testContext(t), saved, func(rc *RunControl) error {
+		term.mu.Lock()
+		defer term.mu.Unlock()
+		if _, writeErr := io.WriteString(typed, "stop\n"); writeErr != nil {
+			return writeErr
+		}
+
+		select {
+		case <-rc.Stop:
+			return nil
+		case <-time.After(5 * time.Second):
+			return errors.New("the stop waited for the save")
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A stop typed after the run ended does not write its state again.
+func TestTerminalLateStopLeavesNoState(t *testing.T) {
+	in, typed := io.Pipe()
+	defer in.Close()
+	defer typed.Close()
+	term := &TerminalRun{StatePath: filepath.Join(t.TempDir(), "cli-run.json"), In: in, Out: &syncBuffer{}}
+	saved := &SavedTerminalRun{Version: stateVersion, Request: "v1"}
+
+	err := term.drive(testContext(t), saved, func(rc *RunControl) error {
+		return rc.Save(Progress{RequestID: "rb-1", Stage: StageJobs})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The reader takes "status" only once it handled "stop".
+	for _, line := range []string{"stop\n", "status\n"} {
+		if _, writeErr := io.WriteString(typed, line); writeErr != nil {
+			t.Fatal(writeErr)
+		}
+	}
+	if got, savedErr := term.Saved(); got != nil || savedErr != nil {
+		t.Fatalf("the finished run was saved again: %+v, %v", got, savedErr)
+	}
+}
+
+// A stop typed as a resume starts must not race the run copying its progress (run with -race).
+func TestTerminalResumeTakesAStopAtOnce(t *testing.T) {
+	app, _ := terminalPlan(t, newFakeJenkins(t))
+	out := &syncBuffer{}
+	term := &TerminalRun{StatePath: filepath.Join(t.TempDir(), "run.json"), In: strings.NewReader("stop\n"), Out: out}
+	saved := &SavedTerminalRun{Version: stateVersion, Request: "v1", Progress: Progress{Stage: StageJobs, RequestID: "rb-x"}}
+
+	_ = term.Resume(testContext(t), app, saved, nil)
+	waitFor(t, "the stop", func() bool { return strings.Contains(out.String(), "Stopped.") })
+}
+
 // One long triage (a full one, a person's `triage`) holds the slot; a quick one behind it waits only so
 // long, then asks the person, as the broker does after -triage-wait.
 func TestLocalTriageWaitsForTheSlotOnlySoLong(t *testing.T) {

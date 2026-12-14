@@ -499,3 +499,115 @@ func TestControllerReachableAgain(t *testing.T) {
 		t.Fatalf("install triggered %d times: %+v", b.count("install"), out)
 	}
 }
+
+func TestStopDuringPreTriggerWork(t *testing.T) {
+	for _, step := range []string{"limit", "journal"} {
+		t.Run(step, func(t *testing.T) {
+			b := &resumeBuilder{triggers: map[string]int{}}
+			s := resumed(b, nil)
+			stop := make(chan struct{})
+			s.Stop = stop
+			s.LimitFor = func(string, int, []string) int {
+				if step == "limit" {
+					close(stop)
+				}
+				return 2
+			}
+			s.Journal = func(records []JobRecord, _ bool) error {
+				if step == "journal" && records[0].State == jobTriggering {
+					close(stop)
+				}
+				return nil
+			}
+			out := s.Run(testContext(t), resumeJobs()[:1])
+			if len(out) != 1 || !errors.Is(out[0].Err, ErrStopped) ||
+				b.count("smoke") != 0 || s.Capacity.InUse("mower") != 0 {
+				t.Fatalf("triggers %d, slots %d, results %+v", b.count("smoke"), s.Capacity.InUse("mower"), out)
+			}
+		})
+	}
+}
+
+type recoveryBuilder struct {
+	resumeBuilder
+	marks   []string
+	offline bool
+}
+
+func (b *recoveryBuilder) MarkBuild(_ context.Context, u string) error {
+	b.marks = append(b.marks, u)
+	return nil
+}
+
+func (b *recoveryBuilder) Finished(context.Context, string) (done bool, result string, err error) {
+	if b.offline {
+		return false, "", errors.New("offline")
+	}
+	return false, "", nil
+}
+
+func TestRecoveredBuildLabel(t *testing.T) {
+	b := &recoveryBuilder{}
+	s := resumed(b, nil)
+	now := time.Now()
+	s.Now = func() time.Time { return now }
+	s.Capacity = &Capacity{}
+	st := s.newRunState(testContext(t), nil)
+	defer st.end()
+	rec := JobRecord{Job: resumeJobs()[0], State: jobUnknown, QueueURL: "q/smoke", Since: now.Add(-time.Minute)}
+	s.seed(st, []JobRecord{rec}, now)
+	for range 2 {
+		s.watch(testContext(t), st, "mower", st.active["mower"][0])
+		now = now.Add(s.WatchPoll)
+	}
+	if len(b.marks) != 1 || b.marks[0] != "b/smoke" {
+		t.Fatalf("builds marked after queue recovery: %v", b.marks)
+	}
+}
+
+func TestWatchAfterRestartUsesLastPoll(t *testing.T) {
+	b := &recoveryBuilder{}
+	now := time.Now()
+	s := resumed(b, nil)
+	s.Now = func() time.Time { return now }
+	s.Capacity = &Capacity{}
+	st := s.newRunState(testContext(t), nil)
+	defer st.end()
+	rec := JobRecord{Job: resumeJobs()[0], State: jobUnknown, BuildURL: "b/smoke", Since: now.Add(-time.Hour)}
+	s.seed(st, []JobRecord{rec}, now)
+	if s.watch(testContext(t), st, "mower", st.active["mower"][0]) {
+		t.Fatal("still running")
+	}
+	raw, err := json.Marshal(st.records())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved []JobRecord
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+
+	b.offline = true
+	now = now.Add(s.WatchLimit / 2)
+	s.Capacity = &Capacity{}
+	restarted := s.newRunState(testContext(t), nil)
+	defer restarted.end()
+	s.seed(restarted, saved, now)
+	r := restarted.active["mower"][0]
+	if s.watch(testContext(t), restarted, "mower", r) || s.Capacity.InUse("mower") != 1 {
+		t.Fatal("slot released during a short outage after restart")
+	}
+	now = now.Add(s.WatchLimit)
+	if !s.watch(testContext(t), restarted, "mower", r) || s.Capacity.InUse("mower") != 0 {
+		t.Fatal("slot still held after the watch limit")
+	}
+}
+
+func TestTerminalExpiredWatch(t *testing.T) {
+	var out strings.Builder
+	term := TerminalRun{Out: &out, StatePath: "cli-run.json"}
+	term.report(errUnreconciledBuilds, false, false, true)
+	if strings.Contains(out.String(), "-resume") || !strings.Contains(out.String(), "Jenkins") {
+		t.Fatal(out.String())
+	}
+}

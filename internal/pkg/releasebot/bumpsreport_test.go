@@ -202,7 +202,11 @@ type fakePoster struct {
 	closed   []int
 	open     []int
 	pulls    map[int]bool
+	issues   map[int]string
 	failOnce bool
+	// parent: the main issue a backport names when issues has no body for it
+	parent int
+	board  []projectIssue
 	// lostReply: the comment is created but its reply never arrives
 	lostReply bool
 }
@@ -211,8 +215,21 @@ func (f *fakePoster) OpenBackports(context.Context, string, int) ([]int, error) 
 	return f.open, nil
 }
 
+func (*fakePoster) ClosingIssue(context.Context, string, int) (int, error) {
+	return 0, nil
+}
+
 func (f *fakePoster) IssueRef(_ context.Context, _ string, n int) (title, body string, pull bool, err error) {
-	return "", "", f.pulls[n], nil
+	body, ok := f.issues[n]
+	if !ok && f.parent != 0 && n != f.parent {
+		body = fmt.Sprintf("Backport for #%d", f.parent)
+	}
+
+	return "", body, f.pulls[n], nil
+}
+
+func (f *fakePoster) ToTestIssues(context.Context, string, int) ([]projectIssue, error) {
+	return f.board, nil
 }
 
 func (f *fakePoster) FindComment(_ context.Context, repo string, issue int, marker string) (string, error) {
@@ -250,6 +267,35 @@ func (f *fakePoster) CloseIssue(_ context.Context, _ string, issue int) error {
 	return nil
 }
 
+func postTestReport(ctx context.Context, gh bumpPoster, file string, closeIssues bool, log logFunc) error {
+	approved, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+
+	return postBumpMD(ctx, gh, file, approved, closeIssues, log)
+}
+
+func TestPostRejectsChangedReport(t *testing.T) {
+	group, validated := canalValidated()
+	md, err := RenderBumpMD("rke2", "2026-11", []*BumpGroup{group}, validated)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	file := filepath.Join(t.TempDir(), "report.md")
+	edited := strings.ReplaceAll(md, "11882", "11883")
+	if err = os.WriteFile(file, []byte(edited), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gh := &fakePoster{}
+	err = postBumpMD(testContext(t), gh, file, []byte(md), true, func(string, string, ...any) {})
+	if err == nil || !strings.Contains(err.Error(), "changed") || len(gh.comments)+len(gh.closed) != 0 {
+		t.Fatalf("changed report: %v, comments %q, closed %v", err, gh.comments, gh.closed)
+	}
+}
+
 // The section goes on the main issue, a link on each backport, and closing only when asked; a run
 // that failed half-way is carried on, never posting twice.
 func TestPostBumpMD(t *testing.T) {
@@ -263,11 +309,11 @@ func TestPostBumpMD(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gh := &fakePoster{failOnce: true}
-	if err = PostBumpMD(testContext(t), gh, file, true, func(string, string, ...any) {}); err == nil {
+	gh := &fakePoster{failOnce: true, parent: 11882}
+	if err = postTestReport(testContext(t), gh, file, true, func(string, string, ...any) {}); err == nil {
 		t.Fatal("the failed comment was not reported")
 	}
-	if err = PostBumpMD(testContext(t), gh, file, true, func(string, string, ...any) {}); err != nil {
+	if err = postTestReport(testContext(t), gh, file, true, func(string, string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	if len(gh.comments) != 2 || gh.comments[0] != "rancher/rke2#11882: ## Validated on Version" ||
@@ -278,7 +324,7 @@ func TestPostBumpMD(t *testing.T) {
 	}
 
 	// Posted already: a third run does nothing again.
-	err = PostBumpMD(testContext(t), gh, file, true, func(string, string, ...any) {})
+	err = postTestReport(testContext(t), gh, file, true, func(string, string, ...any) {})
 	if err != nil || len(gh.comments) != 2 {
 		t.Fatalf("a rerun posted again: %v %q", err, gh.comments)
 	}
@@ -289,7 +335,7 @@ func TestPostBumpMD(t *testing.T) {
 func TestPostBumpMDAgainInTheMonth(t *testing.T) {
 	group, validated := canalValidated()
 	file := filepath.Join(t.TempDir(), "rke2-bumps-release-2026-11.md")
-	gh := &fakePoster{}
+	gh := &fakePoster{parent: 11882}
 	post := func() {
 		t.Helper()
 		md, err := RenderBumpMD("rke2", "2026-11", []*BumpGroup{group}, validated)
@@ -297,7 +343,7 @@ func TestPostBumpMDAgainInTheMonth(t *testing.T) {
 			err = os.WriteFile(file, []byte(md), 0o600)
 		}
 		if err == nil {
-			err = PostBumpMD(testContext(t), gh, file, false, func(string, string, ...any) {})
+			err = postTestReport(testContext(t), gh, file, false, func(string, string, ...any) {})
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -335,8 +381,8 @@ func TestPostBumpMDKeepsMainOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gh := &fakePoster{}
-	if err := PostBumpMD(testContext(t), gh, file, true, func(string, string, ...any) {}); err != nil {
+	gh := &fakePoster{parent: 1}
+	if err := postTestReport(testContext(t), gh, file, true, func(string, string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	if len(gh.closed) != 1 || gh.closed[0] != 2 {
@@ -348,8 +394,8 @@ func TestPostBumpMDKeepsMainOpen(t *testing.T) {
 	if err := os.WriteFile(offBoard, []byte(strings.Replace(section, " open=3 ", " open= ", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gh = &fakePoster{open: []int{2, 4}}
-	if err := PostBumpMD(testContext(t), gh, offBoard, true, func(string, string, ...any) {}); err != nil {
+	gh = &fakePoster{open: []int{2, 4}, parent: 1}
+	if err := postTestReport(testContext(t), gh, offBoard, true, func(string, string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	if len(gh.closed) != 1 || gh.closed[0] != 2 {
@@ -387,35 +433,35 @@ func TestMissingEvidence(t *testing.T) {
 	}
 }
 
-// Builds other than ours on the controller lower the limit to busy, ours told by their job; the count
-// is cached, and one that cannot be read counts as busy.
+// Compare full build URLs even when two captains run the same job.
 func TestBusyLimit(t *testing.T) {
-	ourJobs := []string{"/job/qa/job/rke2-version-bump/"}
 	ours := func(n int) string { return fmt.Sprintf("https://mower/job/qa/job/rke2-version-bump/%d/", n) }
 	other := "https://mower/job/qa/job/rke2-validate/9/"
-	limitWith := func(builds ...string) func(string, int, int) int {
-		return BusyLimit(func(context.Context) ([]string, error) { return builds, nil }, ourJobs, 4, time.Hour)
+	limitWith := func(builds ...string) BuildLimit {
+		return ControllerLimit(func(context.Context) ([]string, error) { return builds, nil }, nil, 4, 0, time.Hour)
 	}
 
 	calls := 0
 	builds := []string{ours(1), ours(2)}
-	limit := BusyLimit(func(context.Context) ([]string, error) { calls++; return builds, nil }, ourJobs, 4, time.Hour)
-	if got := limit("mower", 6, 2); got != 6 || calls != 1 {
+	active := []string{ours(1), strings.TrimSuffix(ours(2), "/")}
+	limit := ControllerLimit(func(context.Context) ([]string, error) { calls++; return builds, nil }, nil, 4, 0, time.Hour)
+	if got := limit("mower", 6, active); got != 6 || calls != 1 {
 		t.Fatalf("only our 2 builds run: limit %d, calls %d", got, calls)
 	}
 	builds = append(builds, other)
-	if got := limit("mower", 6, 2); got != 6 || calls != 1 {
+	if got := limit("mower", 6, active); got != 6 || calls != 1 {
 		t.Fatalf("cached for the ttl: limit %d, calls %d", got, calls)
 	}
 
-	if got := limitWith(ours(1), other)("mower", 6, 2); got != 4 {
+	if got := limitWith(ours(1), other)("mower", 6, active); got != 4 {
 		t.Fatalf("one of our 2 is still queued and another build runs: limit %d", got)
 	}
-	if got := limitWith(ours(1), ours(2), ours(3))("mower", 6, 2); got != 4 {
+	if got := limitWith(ours(1), ours(2), ours(3))("mower", 6, active); got != 4 {
 		t.Fatalf("someone else runs our job: limit %d", got)
 	}
-	unknown := BusyLimit(func(context.Context) ([]string, error) { return nil, errors.New("down") }, ourJobs, 4, time.Hour)
-	if got := unknown("mower", 6, 0); got != 4 {
+	down := func(context.Context) ([]string, error) { return nil, errors.New("down") }
+	unknown := ControllerLimit(down, nil, 4, 0, time.Hour)
+	if got := unknown("mower", 6, nil); got != 4 {
 		t.Fatalf("an unreadable count: limit %d", got)
 	}
 }
@@ -423,7 +469,6 @@ func TestBusyLimit(t *testing.T) {
 // ControllerLimit goes up to idle only while no other build runs (a person's included), and down to busy
 // while another bot's build runs; an unreadable list is never idle.
 func TestControllerLimitIdle(t *testing.T) {
-	ourJobs := []string{"/job/qa/job/rke2-validate/"}
 	ours := "https://mower/job/qa/job/rke2-validate/1/"
 	person := "https://mower/job/qa/job/someone-else/7/"
 	list := func(builds ...string) func(context.Context) ([]string, error) {
@@ -440,14 +485,15 @@ func TestControllerLimitIdle(t *testing.T) {
 		{"a person's build runs", list(ours), list(ours, person), 6},
 		{"another bot's build runs", list(ours, person), list(ours, person), 4},
 		{"all builds unreadable", list(ours), down, 6},
-		{"bot builds unreadable", down, list(ours), 10},
+		{"bot builds unreadable", down, list(ours), 4},
 	}
 	for _, c := range cases {
-		if got := ControllerLimit(c.bot, c.all, ourJobs, 4, 10, time.Hour)("mower", 6, 1); got != c.want {
+		limit := ControllerLimit(c.bot, c.all, 4, 10, time.Hour)
+		if got := limit("mower", 6, []string{ours}); got != c.want {
 			t.Fatalf("%s: limit %d, want %d", c.name, got, c.want)
 		}
 	}
-	if got := ControllerLimit(list(), list(), ourJobs, 4, 0, time.Hour)("mower", 6, 0); got != 6 {
+	if got := ControllerLimit(list(), list(), 4, 0, time.Hour)("mower", 6, nil); got != 6 {
 		t.Fatalf("no idle limit configured: limit %d, want 6", got)
 	}
 }
@@ -462,7 +508,7 @@ func TestSchedulerLimitForRaises(t *testing.T) {
 	}
 	s := &Scheduler{
 		Builders: map[string]Builder{"mower": b}, Limits: map[string]Limits{"mower": {MaxConcurrent: 1}},
-		Poll: time.Millisecond, LimitFor: func(string, int, int) int { return 3 },
+		Poll: time.Millisecond, LimitFor: func(string, int, []string) int { return 3 },
 	}
 
 	out := s.Run(testContext(t), jobs)
@@ -481,7 +527,7 @@ func TestSchedulerLimitFor(t *testing.T) {
 	}
 	s := &Scheduler{
 		Builders: map[string]Builder{"mower": b}, Limits: map[string]Limits{"mower": {MaxConcurrent: 3}},
-		Poll: time.Millisecond, LimitFor: func(string, int, int) int { return 1 },
+		Poll: time.Millisecond, LimitFor: func(string, int, []string) int { return 1 },
 	}
 
 	out := s.Run(testContext(t), jobs)
@@ -695,7 +741,7 @@ func TestPostBumpMDChecksIssuesFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	gh := &fakePoster{pulls: map[int]bool{11921: true}}
-	if err = PostBumpMD(testContext(t), gh, file, true, func(string, string, ...any) {}); err == nil ||
+	if err = postTestReport(testContext(t), gh, file, true, func(string, string, ...any) {}); err == nil ||
 		!strings.Contains(err.Error(), "#11921 is a pull request") || len(gh.comments)+len(gh.closed) != 0 {
 		t.Fatalf("posted next to a pull request: %v, comments %q, closed %v", err, gh.comments, gh.closed)
 	}
@@ -714,11 +760,11 @@ func TestPostBumpMDNeverPostsTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	gh := &fakePoster{lostReply: true}
-	if err = PostBumpMD(testContext(t), gh, file, false, func(string, string, ...any) {}); err == nil {
+	gh := &fakePoster{lostReply: true, parent: 11882}
+	if err = postTestReport(testContext(t), gh, file, false, func(string, string, ...any) {}); err == nil {
 		t.Fatal("the lost reply was not reported")
 	}
-	if err = PostBumpMD(testContext(t), gh, file, false, func(string, string, ...any) {}); err != nil {
+	if err = postTestReport(testContext(t), gh, file, false, func(string, string, ...any) {}); err != nil {
 		t.Fatal(err)
 	}
 	if len(gh.comments) != 2 || !strings.HasPrefix(gh.comments[1], "rancher/rke2#11921: Validated here: ") {
@@ -730,7 +776,7 @@ func TestPostBumpMDNeverPostsTwice(t *testing.T) {
 		t.Fatal(lockErr)
 	}
 	defer release()
-	if err = PostBumpMD(testContext(t), &fakePoster{}, file, false, func(string, string, ...any) {}); err == nil {
+	if err = postTestReport(testContext(t), &fakePoster{}, file, false, func(string, string, ...any) {}); err == nil {
 		t.Fatal("a second post ran next to the first one")
 	}
 }
@@ -770,5 +816,386 @@ func TestRenderBumpMDOneJobManyIssues(t *testing.T) {
 	if gatewayBody := sections[1].Body; !strings.Contains(gatewayBody, "rke2-gateway-api-crd-1.7.1.tgz") ||
 		strings.Contains(gatewayBody, "canal") || strings.Contains(gatewayBody, "calico") {
 		t.Fatalf("the gateway section shows another issue's checks:\n%s", gatewayBody)
+	}
+}
+
+func TestQueuedJobCannotHideAnotherCaptain(t *testing.T) {
+	b := &resumeBuilder{triggers: map[string]int{}}
+	s := resumed(b, nil)
+	s.Capacity = &Capacity{}
+	s.Limits["mower"] = Limits{MaxConcurrent: 6}
+	list := func(context.Context) ([]string, error) {
+		return []string{"https://mower/job/smoke/123/"}, nil
+	}
+	s.LimitFor = ControllerLimit(list, list, 4, 10, time.Hour)
+
+	jobs := runOf("v1", 9)
+	st := s.newRunState(testContext(t), jobs)
+	defer st.end()
+	rec := JobRecord{Job: resumeJobs()[0], State: jobQueued, QueueURL: "q/smoke"}
+	s.seed(st, []JobRecord{rec}, time.Now())
+	s.startWhatFits(testContext(t), st)
+	if got := s.Capacity.InUse("mower"); got != 4 {
+		t.Fatalf("slots in use: %d, want 4 including our queued job", got)
+	}
+}
+
+func TestImageEvidenceRequiresExactTag(t *testing.T) {
+	checks, _ := imageChecks("+docker.io/rancher/foo:v1.2.3", []string{"foo"})
+	if len(checks) != 1 {
+		t.Fatal(checks)
+	}
+	values := BumpCheck{What: "foo image v1.2.3 in foo values", Cmd: "grep foo", Expected: "v1.2.3"}
+	for _, check := range []BumpCheck{checks[0], values} {
+		for _, suffix := range []string{"-rc1", "0", ".1", "-build", "_extra", ""} {
+			line := "- docker.io/" + check.Expected + suffix
+			if check.Expected == "v1.2.3" {
+				line = "  tag: \"" + check.Expected + suffix + "\""
+			}
+			results := []BumpResult{{Cmd: check.Cmd, Expected: check.Expected, Output: []string{line}}}
+			missing := missingEvidence([]BumpCheck{check}, "v1", results)
+			if (missing == "") != (suffix == "") {
+				t.Errorf("%q: missing %q", line, missing)
+			}
+		}
+	}
+}
+
+func TestPostRejectsStaleParent(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "report.md")
+	section := "<!-- bump-section rancher/rke2#30 backports=11 open= -->\nok\n" + sectionEnd + "\n"
+	if err := os.WriteFile(file, []byte(section), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, body := range []string{
+		"Related #30. Backport for #10", "[Backport #30](https://github.com/other/project/issues/30)", "#10 or #30",
+	} {
+		gh := &fakePoster{issues: map[int]string{11: body}}
+		err := postTestReport(testContext(t), gh, file, true, func(string, string, ...any) {})
+		if err == nil || len(gh.comments)+len(gh.closed) != 0 {
+			t.Fatalf("body %q: err %v, comments %v, closed %v", body, err, gh.comments, gh.closed)
+		}
+	}
+}
+
+func TestPostKeepsMainOpenForUnresolvedBackport(t *testing.T) {
+	group, validated := canalValidated()
+	group.Unresolved = []int{11999}
+	md, err := RenderBumpMD("rke2", "2026-11", []*BumpGroup{group}, validated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "report.md")
+	if err = os.WriteFile(file, []byte(md), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gh := &fakePoster{parent: 11882}
+	if err = postTestReport(testContext(t), gh, file, true, func(string, string, ...any) {}); err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(gh.closed, group.Main.Number) {
+		t.Fatalf("closed %v while #11999 may still be its backport", gh.closed)
+	}
+}
+
+// planGitHub is the plan fixture's GitHub, where PR #50 closes no issue. lookupFails fails one backport
+// lookup after #11 closes, as a transient error would.
+type planGitHub struct {
+	*fakeBumpSource
+	lookupFails bool
+}
+
+var errLookup = errors.New("backport lookup failed")
+
+func (g planGitHub) ClosingIssue(ctx context.Context, repo string, pull int) (int, error) {
+	if pull == 50 {
+		return 0, nil
+	}
+
+	return g.fakeBumpSource.ClosingIssue(ctx, repo, pull)
+}
+
+// planPoster posts to planGitHub; closed issues leave its backport lists. notToTest are left out of
+// the To Test column, boardErr fails reading it.
+type planPoster struct {
+	*fakePoster
+	gh        *planGitHub
+	notToTest []int
+	boardErr  error
+}
+
+func (p *planPoster) IssueRef(ctx context.Context, repo string, n int) (title, body string, pull bool, err error) {
+	return p.gh.IssueRef(ctx, repo, n)
+}
+
+func (p *planPoster) ClosingIssue(ctx context.Context, repo string, pull int) (int, error) {
+	return p.gh.ClosingIssue(ctx, repo, pull)
+}
+
+func (p *planPoster) ToTestIssues(ctx context.Context, org string, number int) ([]projectIssue, error) {
+	if p.boardErr != nil {
+		return nil, p.boardErr
+	}
+
+	issues, err := p.gh.ToTestIssues(ctx, org, number)
+
+	return slices.DeleteFunc(slices.Clone(issues), func(i projectIssue) bool {
+		return slices.Contains(p.notToTest, i.Number)
+	}), err
+}
+
+func (p *planPoster) OpenBackports(ctx context.Context, repo string, main int) ([]int, error) {
+	if p.gh.lookupFails && slices.Contains(p.closed, 11) {
+		p.gh.lookupFails = false
+		return nil, errLookup
+	}
+
+	backports, err := p.gh.BackportIssues(ctx, repo, main)
+	var open []int
+	for _, b := range backports {
+		if !slices.Contains(p.closed, b.Number) {
+			open = append(open, b.Number)
+		}
+	}
+
+	return open, err
+}
+
+// planParent is the main issue a plan gives backport #11, and whether it asks a person instead.
+func planParent(t *testing.T, gh planGitHub) (plan *BumpPlan, parent int, manual bool) {
+	t.Helper()
+	cfg := &BumpConfig{PrefixBase: "fmor", Jobs: map[string]string{"rke2": "r"}}
+	plan, err := PlanBumps(testContext(t), gh, cfg, "2026-11")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, g := range plan.Groups {
+		if slices.ContainsFunc(g.Backports, func(b *BumpIssue) bool { return b.Number == 11 }) {
+			parent = g.Main.Number
+		}
+	}
+	manual = slices.ContainsFunc(plan.Person, func(p BumpProblem) bool { return p.Number == 11 })
+
+	return plan, parent, manual
+}
+
+// writePassedReport writes the report of plan with every check passed.
+func writePassedReport(t *testing.T, plan *BumpPlan) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "report.md")
+	if err := os.WriteFile(file, []byte(renderPassedReport(t, plan)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return file
+}
+
+func renderPassedReport(t *testing.T, plan *BumpPlan) string {
+	t.Helper()
+	validated := map[string]*BranchResult{}
+	for _, target := range plan.Targets {
+		r := &BranchResult{Target: target, Version: "rke2 version v1.37.2 (abcdef01)"}
+		for _, c := range target.Checks {
+			r.Results = append(r.Results, BumpResult{Cmd: c.Cmd, Expected: c.Expected, Output: []string{c.Expected}})
+		}
+		validated[target.Branch] = r
+	}
+
+	md, err := RenderBumpMD("rke2", "2026-11", plan.Groups, validated)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return md
+}
+
+const leadsNowhere = "Backport of https://github.com/rancher/rke2/pull/50"
+
+// freshPlanCase: backport #11 of #10, with the change made after the report was written.
+type freshPlanCase struct {
+	name, body    string
+	offBoard      bool
+	otherTitle    bool
+	change        func(gh planGitHub)
+	post, failing bool
+}
+
+func addMain90(gh planGitHub, title string) {
+	gh.issues["rancher/31"] = append(gh.issues["rancher/31"], projectIssue{Repo: "rancher/rke2", Number: 90, Title: title})
+}
+
+var freshPlanCases = []freshPlanCase{
+	{name: "unique title", body: leadsNowhere, post: true},
+	{name: "unique link", body: leadsNowhere, offBoard: true, post: true},
+	{name: "retry after closing the backport", body: leadsNowhere, offBoard: true, post: true, failing: true},
+	{name: "reference removed", body: "Backport for #10", otherTitle: true, change: func(gh planGitHub) {
+		gh.issues["rancher/31"][2].Body = ""
+	}},
+	{name: "reference leads nowhere", body: "Backport for #10", otherTitle: true, change: func(gh planGitHub) {
+		gh.issues["rancher/31"][2].Body = leadsNowhere
+	}},
+	{name: "second title", body: leadsNowhere, change: func(gh planGitHub) {
+		addMain90(gh, "Bump gateway-api to 1.7.0")
+	}},
+	{name: "second link", body: leadsNowhere, offBoard: true, change: func(gh planGitHub) {
+		addMain90(gh, "Bump other chart")
+		gh.backports[90] = gh.backports[10]
+	}},
+}
+
+// boardFor is the plan fixture reduced to main #10, unrelated #30 and backport #11, on the board or off it.
+func boardFor(tc freshPlanCase) planGitHub {
+	src := planSource()
+	board := src.issues["rancher/31"]
+	bp := board[1]
+	bp.Body = tc.body
+	if tc.otherTitle || tc.offBoard {
+		bp.Title = "[Release-1.37] Bump gateway components"
+	}
+
+	src.issues["rancher/31"] = []projectIssue{board[0], board[5]}
+	src.backports = map[int][]projectIssue{}
+	if tc.offBoard {
+		src.backports[10] = []projectIssue{bp}
+	} else {
+		src.issues["rancher/31"] = append(src.issues["rancher/31"], bp)
+	}
+
+	return planGitHub{fakeBumpSource: src, lookupFails: tc.failing}
+}
+
+// Posting a saved report follows the rules of a fresh plan: a backport whose body leads nowhere needs
+// a unique main issue by title on the board, or by GitHub's links off it.
+func TestPostAgreesWithAFreshPlan(t *testing.T) {
+	for _, tc := range freshPlanCases {
+		t.Run(tc.name, func(t *testing.T) {
+			gh := boardFor(tc)
+			plan, parent, manual := planParent(t, gh)
+			if parent != 10 || manual || len(plan.Targets) != 1 {
+				t.Fatalf("first plan: #11 under #%d, manual %v, %d jobs", parent, manual, len(plan.Targets))
+			}
+			file := writePassedReport(t, plan)
+
+			if tc.change != nil {
+				tc.change(gh)
+			}
+			if _, now, manualNow := planParent(t, gh); (now == 10 && !manualNow) != tc.post {
+				t.Fatalf("a fresh plan puts #11 under #%d (manual %v), the case expects post=%v", now, manualNow, tc.post)
+			}
+
+			poster := &planPoster{fakePoster: &fakePoster{}, gh: &gh}
+			post := func() error {
+				return postTestReport(testContext(t), poster, file, true, func(string, string, ...any) {})
+			}
+			err := post()
+			if tc.failing {
+				if !errors.Is(err, errLookup) || !slices.Equal(poster.closed, []int{11}) {
+					t.Fatalf("first attempt: %v, closed %v", err, poster.closed)
+				}
+				err = post()
+			}
+
+			posted := len(poster.comments) == 2 && slices.Equal(poster.closed, []int{11, 10})
+			untouched := len(poster.comments) == 0 && len(poster.closed) == 0
+			if (tc.post && (err != nil || !posted)) || (!tc.post && (err == nil || !untouched)) {
+				t.Fatalf("err %v, comments %q, closed %v", err, poster.comments, poster.closed)
+			}
+		})
+	}
+}
+
+// The ledger binds a backport's steps to its main issue: a report moved to another main issue is
+// checked again, and a backport reopened after its close keeps the main issue open.
+func TestPostLedgerFollowsTheMainIssue(t *testing.T) {
+	section := "<!-- bump-section rancher/rke2#10 backports=11 open= -->\nok\n" + sectionEnd + "\n"
+	file := filepath.Join(t.TempDir(), "report.md")
+	post := func(gh *fakePoster, report string) error {
+		if err := os.WriteFile(file, []byte(report), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		return postTestReport(testContext(t), gh, file, true, func(string, string, ...any) {})
+	}
+
+	gh := &fakePoster{parent: 10, open: []int{12}}
+	if err := post(gh, section); err != nil || !slices.Equal(gh.closed, []int{11}) {
+		t.Fatalf("first post: %v, closed %v", err, gh.closed)
+	}
+
+	moved := strings.Replace(section, "#10 ", "#30 ", 1)
+	if err := post(gh, moved); err == nil || len(gh.comments) != 2 || len(gh.closed) != 1 {
+		t.Fatalf("report moved to #30: %v, comments %q, closed %v", err, gh.comments, gh.closed)
+	}
+
+	gh.open = []int{11}
+	if err := post(gh, section); err != nil || slices.Contains(gh.closed, 10) {
+		t.Fatalf("#11 reopened: %v, closed %v", err, gh.closed)
+	}
+}
+
+// A backport added to To Test after the report, with only the title linking it, keeps the main open,
+// also once the main issue left To Test.
+func TestPostKeepsMainOpenForTitleBackport(t *testing.T) {
+	for name, notToTest := range map[string][]int{"main in To Test": nil, "main moved": {10}} {
+		gh := boardFor(freshPlanCase{body: "Backport for #10"})
+		plan, _, _ := planParent(t, gh)
+		file := writePassedReport(t, plan)
+
+		main := gh.issues["rancher/31"][0]
+		gh.issues["rancher/31"] = append(gh.issues["rancher/31"], projectIssue{
+			Repo: main.Repo, Number: 12, Title: "[Release-1.36] " + main.Title, State: "OPEN",
+		})
+		poster := &planPoster{fakePoster: &fakePoster{}, gh: &gh, notToTest: notToTest}
+		err := postTestReport(testContext(t), poster, file, true, func(string, string, ...any) {})
+		if err != nil || !slices.Equal(poster.closed, []int{11}) {
+			t.Errorf("%s: err %v, closed %v: #12 is open under #10", name, err, poster.closed)
+		}
+	}
+}
+
+// Closing reads the To Test board, so a board the token cannot read stops the post before any write;
+// posting without closing does not need it.
+func TestPostChecksBoardAccessFirst(t *testing.T) {
+	errDenied := errors.New("project read denied")
+	for _, closeIssues := range []bool{true, false} {
+		gh := boardFor(freshPlanCase{body: "Backport for #10"})
+		plan, _, _ := planParent(t, gh)
+		file := writePassedReport(t, plan)
+
+		poster := &planPoster{fakePoster: &fakePoster{}, gh: &gh, boardErr: errDenied}
+		err := postTestReport(testContext(t), poster, file, closeIssues, func(string, string, ...any) {})
+		if closeIssues && (!errors.Is(err, errDenied) || len(poster.comments)+len(poster.closed) != 0) {
+			t.Errorf("closing: err %v, comments %q, closed %v", err, poster.comments, poster.closed)
+		}
+		if !closeIssues && (err != nil || len(poster.comments) != 2) {
+			t.Errorf("posting only: err %v, comments %q", err, poster.comments)
+		}
+	}
+}
+
+// A backport this section closed skips the fallback only under the same main issue.
+func TestPostLedgerFallbackFollowsTheMainIssue(t *testing.T) {
+	gh := boardFor(freshPlanCase{body: leadsNowhere})
+	plan, _, _ := planParent(t, gh)
+	report := renderPassedReport(t, plan)
+	file := filepath.Join(t.TempDir(), "report.md")
+	poster := &planPoster{fakePoster: &fakePoster{}, gh: &gh}
+	post := func(md string) error {
+		if err := os.WriteFile(file, []byte(md), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		return postTestReport(testContext(t), poster, file, true, func(string, string, ...any) {})
+	}
+	if err := post(report); err != nil || !slices.Equal(poster.closed, []int{11, 10}) {
+		t.Fatalf("first post: %v, closed %v", err, poster.closed)
+	}
+
+	moved := strings.Replace(report, "bump-section rancher/rke2#10 ", "bump-section rancher/rke2#30 ", 1)
+	if err := post(moved); err == nil || len(poster.comments) != 2 || len(poster.closed) != 2 {
+		t.Fatalf("report moved to #30: %v, comments %q, closed %v", err, poster.comments, poster.closed)
 	}
 }

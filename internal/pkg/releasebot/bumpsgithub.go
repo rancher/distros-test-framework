@@ -135,16 +135,21 @@ func (g *gitHub) BackportIssues(ctx context.Context, repo string, issue int) ([]
 		return nil, prsErr
 	}
 
-	refs := []int{issue}
+	var merged []int
 	for _, pr := range prs {
-		refs = append(refs, pr.Number)
+		merged = append(merged, pr.Number)
 	}
 
-	return g.backportsReferencing(ctx, repo, refs, true)
+	all, err := backportsOf(ctx, g, repo, issue, merged)
+	if err != nil {
+		return nil, err
+	}
+
+	return slices.DeleteFunc(all, func(b projectIssue) bool { return b.State != "OPEN" }), nil
 }
 
-// backportsReferencing are the backport issues of repo that reference any of refs; open: only open ones.
-func (g *gitHub) backportsReferencing(ctx context.Context, repo string, refs []int, open bool) ([]projectIssue, error) {
+// backportsReferencing are the backport issues of repo that reference any of refs.
+func (g *gitHub) backportsReferencing(ctx context.Context, repo string, refs []int) ([]projectIssue, error) {
 	var backports []projectIssue
 	for _, n := range refs {
 		sources, sourcesErr := g.referencingIssues(ctx, repo, n)
@@ -154,7 +159,7 @@ func (g *gitHub) backportsReferencing(ctx context.Context, repo string, refs []i
 
 		for _, s := range sources {
 			seen := slices.ContainsFunc(backports, func(b projectIssue) bool { return b.Number == s.Number })
-			if s.Number == 0 || (open && s.State != "OPEN") || s.Repository.NameWithOwner != repo ||
+			if s.Number == 0 || s.Repository.NameWithOwner != repo ||
 				BranchOf(s.Title) == "" || seen {
 				continue
 			}
@@ -324,23 +329,24 @@ func (g *gitHub) issueTimelinePRs(ctx context.Context, repo string, number int) 
 	}
 }
 
-// ClosingIssue is the first issue a pull request closes (0 when none): a backport may name the
-// main issue's pull request instead of the issue.
+// ClosingIssue requires a single local issue when a backport names its parent's pull request.
 func (g *gitHub) ClosingIssue(ctx context.Context, repo string, pull int) (int, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	var out struct {
 		Repository struct {
 			PullRequest *struct {
 				ClosingIssuesReferences struct {
-					Nodes []struct {
-						Number int `json:"number"`
-					} `json:"nodes"`
+					PageInfo pageInfo    `json:"pageInfo"`
+					Nodes    []refSource `json:"nodes"`
 				} `json:"closingIssuesReferences"`
 			} `json:"pullRequest"`
 		} `json:"repository"`
 	}
 	q := `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
-	  pullRequest(number: $number) { closingIssuesReferences(first: 5) { nodes { number } } } } }`
+	  pullRequest(number: $number) { closingIssuesReferences(first: 100) {
+	    pageInfo { hasNextPage }
+	    nodes { number repository { nameWithOwner } }
+	  } } } }`
 	if queryErr := g.graphql(ctx, q, map[string]any{"owner": owner, "name": name, "number": pull}, &out); queryErr != nil {
 		return 0, fmt.Errorf("issues %s#%d closes: %w", repo, pull, queryErr)
 	}
@@ -350,7 +356,25 @@ func (g *gitHub) ClosingIssue(ctx context.Context, repo string, pull int) (int, 
 		return 0, nil
 	}
 
-	return pr.ClosingIssuesReferences.Nodes[0].Number, nil
+	if pr.ClosingIssuesReferences.PageInfo.HasNextPage {
+		return 0, errAmbiguousParent
+	}
+
+	var local int
+	for _, ref := range pr.ClosingIssuesReferences.Nodes {
+		if !strings.EqualFold(ref.Repository.NameWithOwner, repo) {
+			continue
+		}
+		if local != 0 && local != ref.Number {
+			return 0, errAmbiguousParent
+		}
+		local = ref.Number
+	}
+	if local == 0 {
+		return 0, errForeignParent
+	}
+
+	return local, nil
 }
 
 // PRFiles returns a pull request's changed files with their patches.

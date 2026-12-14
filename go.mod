@@ -11,6 +11,7 @@ require (
 	github.com/onsi/gomega v1.31.1
 	github.com/qase-tms/qase-go/qase-api-client v1.1.0
 	github.com/sirupsen/logrus v1.9.3
+	github.com/yuin/goldmark v1.8.7
 	golang.org/x/crypto v0.57.0
 	golang.org/x/net v0.60.0
 	golang.org/x/term v0.46.0

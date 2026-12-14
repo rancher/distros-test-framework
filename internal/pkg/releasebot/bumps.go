@@ -1,8 +1,8 @@
 package releasebot
 
 import (
+	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -37,20 +37,6 @@ type CNIJob struct {
 	Name       string   `yaml:"name"`
 	Job        string   `yaml:"job"`
 	Components []string `yaml:"components"`
-}
-
-// JobPaths are every bump job, the CNI ones included (BusyLimit tells our builds by them).
-func (c *BumpConfig) JobPaths() []string {
-	paths := slices.Sorted(maps.Values(c.Jobs))
-	for _, jobs := range c.CNIJobs {
-		for _, j := range jobs {
-			if !slices.Contains(paths, j.Job) {
-				paths = append(paths, j.Job)
-			}
-		}
-	}
-
-	return paths
 }
 
 // jobFor is the job an issue's checks run on: the CNI job of its components, else the product's.
@@ -200,8 +186,14 @@ type BumpCheck struct {
 var (
 	releasePrefix = regexp.MustCompile(`(?i)^\s*\[release[- ]?(1\.\d+)\]\s*-?\s*`)
 	bumpVerb      = regexp.MustCompile(`(?i)^(bump|update|upgrade)\b`)
-	parentRef     = regexp.MustCompile(`(?:/issues/|#)(\d+)\b`)
-	parentPull    = regexp.MustCompile(`/pull/(\d+)\b`)
+
+	parentRef      = regexp.MustCompile(`(?i)(?:^|[^\w./#\[-])` + parentToken)
+	explicitParent = regexp.MustCompile(`(?i)` + parentToken)
+	backportRefs   = regexp.MustCompile(`(?i)\bbackport(?:\s+fix)?(?:\s+(?:for|of|from))?\b` +
+		`(?:\s+(?:issues?|prs?))?[\s:(-]*` + backportTarget +
+		`(?:\s*(?:,|/|&|and|or)\s*(?:(?:issues?|prs?)\s+)?` + backportTarget + `)*`)
+	parentURL     = regexp.MustCompile(`(?i)^` + githubParent + `\d+\b`)
+	backportLabel = regexp.MustCompile(`(?i)^\s*backport\b`)
 
 	// versionToken covers semver, chart versions with +up or -build suffixes, and digests.
 	versionToken = regexp.MustCompile(`v?\d+(?:\.\d+)+(?:[-+][0-9A-Za-z.+_-]*)?|\b[0-9a-f]{40,64}\b`)
@@ -226,17 +218,69 @@ func BranchOf(title string) string {
 	return "release-" + m[1]
 }
 
-// ParentOf is what a backport's body points at: an issue ("Backport for #11882", an issue URL) or,
-// when it names the pull request instead (".../pull/11776"), that pull request.
-func ParentOf(body string) (issue, pull int) {
-	if m := parentRef.FindStringSubmatch(body); m != nil {
-		issue, _ = strconv.Atoi(m[1])
-	}
-	if m := parentPull.FindStringSubmatch(body); m != nil {
-		pull, _ = strconv.Atoi(m[1])
+const (
+	githubParent = `(?:https?://)?github\.com/([\w.-]+/[\w.-]+)/(issues|pull)/`
+	parentToken  = `(?:` + githubParent + `|(?:([\w.-]+/[\w.-]+))?#)(\d+)\b`
+	// A backport phrase may name a marker of renderedRefs, which needs a person.
+	backportTarget = `(?:` + parentToken + `|[` + unresolvedRef + opaqueLink + deletedRef + `])`
+)
+
+var (
+	errForeignParent   = errors.New("the parent belongs to another repository")
+	errAmbiguousParent = errors.New("cannot identify a unique parent, check the backport manually")
+)
+
+func parentOf(repo, body string) (issue, pull int, err error) {
+	shown, renderErr := renderedRefs(body)
+	if renderErr != nil {
+		return 0, 0, renderErr
 	}
 
-	return issue, pull
+	// Check the whole body before narrowing it to explicit backport phrases.
+	if strings.Contains(shown, unresolvedRef) {
+		return 0, 0, errAmbiguousParent
+	}
+
+	refs := parentRef
+	explicit := backportRefs.FindAllString(shown, -1)
+	if len(explicit) > 0 {
+		refs = explicitParent
+		shown = strings.Join(explicit, "\n")
+		if strings.Contains(shown, opaqueLink) {
+			return 0, 0, errAmbiguousParent
+		}
+	}
+	// A new explicit target can replace a deleted one. An incidental reference cannot.
+	if strings.Contains(shown, deletedRef) {
+		return 0, 0, errAmbiguousParent
+	}
+
+	foreign := false
+	for _, m := range refs.FindAllStringSubmatch(shown, -1) {
+		if target := firstNonEmpty(m[1], m[3]); target != "" && !strings.EqualFold(target, repo) {
+			foreign = true
+			continue
+		}
+
+		n, parseErr := strconv.Atoi(m[4])
+		if parseErr != nil || n == 0 || (issue != 0 && issue != n) || (pull != 0 && pull != n) {
+			return 0, 0, errAmbiguousParent
+		}
+		if strings.EqualFold(m[2], "pull") {
+			issue, pull = 0, n
+		} else if pull == 0 {
+			issue = n
+		}
+	}
+
+	if foreign && issue == 0 && pull == 0 {
+		return 0, 0, errForeignParent
+	}
+	if foreign && len(explicit) > 0 {
+		return 0, 0, errAmbiguousParent
+	}
+
+	return issue, pull, nil
 }
 
 // sameBump is a title without its release prefix, case and dashes: a backport whose body names no
@@ -361,7 +405,7 @@ func defaultKeys(patch, version string) []string {
 }
 
 // versionVar is a scripts/version.sh default: KLIPPERHELM_VERSION=${KLIPPERHELM_VERSION:-v0.14.0-build20261117}.
-var versionVar = regexp.MustCompile(`^([A-Z][A-Z0-9_]*)=\$\{[A-Z0-9_]+:-([^}]+)\}`)
+var versionVar = regexp.MustCompile(`^([A-Z][A-Z0-9_]*)=\$\{[A-Z0-9_]+:-([0-9A-Za-z][0-9A-Za-z._+-]*)\}`)
 
 // versionChecks are the node-image checks of the defaults a scripts/version.sh patch adds; any other
 // added line, or a variable with no image in images (klipper-lb, ETCD_IMAGE_TAG), is left to a person.
@@ -383,11 +427,7 @@ func versionChecks(patch string, images map[string]string) (checks []BumpCheck, 
 			unsupported = append(unsupported, "scripts/version.sh "+m[1])
 			continue
 		}
-		checks = append(checks, BumpCheck{
-			What:     fmt.Sprintf("%s image %s", image, m[2]),
-			Cmd:      "kubectl get node -o yaml : | grep rancher/" + image,
-			Expected: "rancher/" + image + ":" + m[2],
-		})
+		checks = append(checks, nodeImageCheck(image, m[2]))
 	}
 	if len(checks) == 0 && len(unsupported) == 0 {
 		unsupported = append(unsupported, "scripts/version.sh")
@@ -635,6 +675,18 @@ func k3sChartChecks(name, patch string) []BumpCheck {
 	return checks
 }
 
+// JoinCommands rewrites literal colons. Match the separator with a dot and check the literal
+// image:tag in Expected. The end anchor prevents a longer tag from passing the substring check.
+func nodeImageCheck(image, tag string) BumpCheck {
+	literal := func(s string) string { return strings.ReplaceAll(s, ".", "[.]") }
+
+	return BumpCheck{
+		What:     fmt.Sprintf("%s image %s", image, tag),
+		Cmd:      "kubectl get node -o yaml : | grep rancher/" + literal(image) + "." + literal(tag) + "$",
+		Expected: "rancher/" + image + ":" + tag,
+	}
+}
+
 // imageChecks: an added image tag of an image a default install runs, seen in the node's images; the
 // others are returned, to be checked in their chart (valuesChecks) or left to a person.
 func imageChecks(patch string, defaultImages []string) (checks []BumpCheck, others []bumpedImage) {
@@ -648,13 +700,7 @@ func imageChecks(patch string, defaultImages []string) (checks []BumpCheck, othe
 				continue
 			}
 
-			// No ":" after the image: the job's resources.JoinCommands turns every ":" of a kubectl
-			// command into ",", and the expected "rancher/<img>:<tag>" keeps the check exact.
-			checks = append(checks, BumpCheck{
-				What:     fmt.Sprintf("%s image %s", m[1], m[2]),
-				Cmd:      "kubectl get node -o yaml : | grep rancher/" + m[1],
-				Expected: "rancher/" + m[1] + ":" + m[2],
-			})
+			checks = append(checks, nodeImageCheck(m[1], m[2]))
 		}
 	}
 
@@ -764,6 +810,25 @@ type BumpGroup struct {
 	Product   string       `json:"product"`
 	Main      BumpIssue    `json:"main"`
 	Backports []*BumpIssue `json:"backports"`
+	// Unresolved backports may belong to this issue, so they keep it open.
+	Unresolved []int `json:"unresolved,omitempty"`
+}
+
+// A fallback parent is used only when every match identifies the same issue.
+type parentCandidates map[string][]int
+
+func (parents parentCandidates) add(key string, n int) {
+	if !slices.Contains(parents[key], n) {
+		parents[key] = append(parents[key], n)
+	}
+}
+
+func (parents parentCandidates) unique(key string) int {
+	if len(parents[key]) != 1 {
+		return 0
+	}
+
+	return parents[key][0]
 }
 
 // GroupBumps puts each backport under the main issue its body points at; a backport whose parent is
@@ -780,18 +845,25 @@ func GroupBumps(issues []*BumpIssue) []*BumpGroup {
 			groups = append(groups, g)
 		}
 	}
-	byTitle := map[string]int{}
+	byTitle := parentCandidates{}
 	for _, i := range issues {
 		if i.Branch == "" {
-			byTitle[i.Repo+"|"+sameBump(i.Title)] = i.Number
+			byTitle.add(i.Repo+"|"+sameBump(i.Title), i.Number)
 		}
 	}
 	for _, i := range issues {
 		if i.Branch == "" {
 			continue
 		}
-		if i.Parent == 0 {
-			i.Parent = byTitle[i.Repo+"|"+sameBump(i.Title)]
+		if i.Parent == 0 && !i.OffBoard {
+			title := i.Repo + "|" + sameBump(i.Title)
+			i.Parent = byTitle.unique(title)
+			if i.Parent == 0 {
+				for _, n := range byTitle[title] {
+					g := mains[key(i, n)]
+					g.Unresolved = append(g.Unresolved, i.Number)
+				}
+			}
 		}
 
 		g := mains[key(i, i.Parent)]

@@ -39,7 +39,7 @@ type cycleSource interface {
 	milestoneIssues(ctx context.Context, repo string, number int, openOnly bool) ([]IssueState, error)
 	item(ctx context.Context, ref issueRef) (issue IssueState, pull bool, err error)
 	timelinePulls(ctx context.Context, repo string, n int) ([]PullState, error)
-	backportsReferencing(ctx context.Context, repo string, refs []int, open bool) ([]projectIssue, error)
+	backportsReferencing(ctx context.Context, repo string, refs []int) ([]projectIssue, error)
 }
 
 // CheckCycles lists the month's (YYYY-MM) release cycle milestone of both products.
@@ -136,13 +136,13 @@ func (w *cycleWalk) main(ctx context.Context, n int) error {
 	}
 	issue.Pulls = pulls
 
-	refs := []int{n}
+	var merged []int
 	carried := slices.Clone(pulls)
 	for _, p := range pulls {
 		if p.State != "MERGED" {
 			continue
 		}
-		refs = append(refs, p.Number)
+		merged = append(merged, p.Number)
 		if strings.HasPrefix(p.Base, "release-") {
 			continue
 		}
@@ -154,20 +154,14 @@ func (w *cycleWalk) main(ctx context.Context, n int) error {
 		carried = append(carried, bundles...)
 	}
 
-	backports, backportsErr := w.backportsOf(ctx, refs)
+	backports, backportsErr := backportsOf(ctx, w.src, w.repo, n, merged)
 	if backportsErr != nil {
 		return backportsErr
 	}
 	w.mains[n], w.carried[n] = len(w.issues), carried
 	w.issues = append(w.issues, issue)
 	for i := range backports {
-		// a PR two main issues share leads to the backports of both: each goes to the one its body names
-		parent, parentErr := w.parentOf(ctx, backports[i].Number, backports[i].Body)
-		if parentErr != nil {
-			return parentErr
-		}
-		if (parent != 0 && parent != n) || w.placed[backports[i].Number] ||
-			(issue.Closed && backports[i].State != "OPEN") {
+		if w.placed[backports[i].Number] || (issue.Closed && backports[i].State != "OPEN") {
 			continue
 		}
 
@@ -179,14 +173,18 @@ func (w *cycleWalk) main(ctx context.Context, n int) error {
 	return nil
 }
 
-// backportsOf are the backport issues that reference refs, then those that reference a backport found
-// (k3s#14753 names the backport #14749), each once and closed ones too: a chain runs through them.
-func (w *cycleWalk) backportsOf(ctx context.Context, refs []int) ([]projectIssue, error) {
+// Follow nested backports through closed issues and merged PRs. A shared PR can link
+// unrelated backports, so check each parent before following its descendants.
+func backportsOf(ctx context.Context, src cycleSource, repo string, main int, merged []int) ([]projectIssue, error) {
+	refs := append([]int{main}, merged...)
 	seen := map[int]bool{}
+	for _, ref := range refs {
+		seen[ref] = true
+	}
 
 	var found []projectIssue
 	for len(refs) > 0 {
-		batch, batchErr := w.src.backportsReferencing(ctx, w.repo, refs, false)
+		batch, batchErr := src.backportsReferencing(ctx, repo, refs)
 		if batchErr != nil {
 			return nil, batchErr
 		}
@@ -197,23 +195,43 @@ func (w *cycleWalk) backportsOf(ctx context.Context, refs []int) ([]projectIssue
 				continue
 			}
 			seen[b.Number] = true
+
+			parent, parentErr := backportParent(ctx, src, repo, b.Number, b.Body)
+			if parentErr != nil {
+				return nil, parentErr
+			}
+			if parent != 0 && parent != main {
+				continue
+			}
+
 			found = append(found, b)
 			refs = append(refs, b.Number)
+
+			pulls, err := src.timelinePulls(ctx, repo, b.Number)
+			if err != nil {
+				return nil, fmt.Errorf("backport %s#%d: %w", repo, b.Number, err)
+			}
+			for _, p := range pulls {
+				if p.State == "MERGED" && !seen[p.Number] {
+					seen[p.Number] = true
+					refs = append(refs, p.Number)
+				}
+			}
 		}
 	}
 
 	return found, nil
 }
 
-// parentOf is the main issue a backport's body leads to, 0 when it leads nowhere or to a number GitHub
-// does not have; any other failure is an error.
-func (w *cycleWalk) parentOf(ctx context.Context, n int, body string) (int, error) {
-	parent, parentErr := resolveParent(ctx, w.src, w.repo, body)
-	if errors.Is(parentErr, errGitHubNotFound) || errors.Is(parentErr, errGraphQLNotFound) {
+// An unresolved parent cannot rule out a backport when deciding whether a main issue can close.
+func backportParent(ctx context.Context, src parentSource, repo string, n int, body string) (int, error) {
+	parent, parentErr := resolveParent(ctx, src, repo, body)
+	if errors.Is(parentErr, errForeignParent) || errors.Is(parentErr, errAmbiguousParent) ||
+		errors.Is(parentErr, errGitHubNotFound) || errors.Is(parentErr, errGraphQLNotFound) {
 		return 0, nil
 	}
 	if parentErr != nil {
-		return 0, fmt.Errorf("main issue of %s#%d: %w", w.repo, n, parentErr)
+		return 0, fmt.Errorf("main issue of %s#%d: %w", repo, n, parentErr)
 	}
 
 	return parent, nil
@@ -265,7 +283,7 @@ func (w *cycleWalk) orphan(ctx context.Context, n int) error {
 		return fmt.Errorf("%s#%d: %w", w.repo, n, refErr)
 	}
 
-	parent, parentErr := w.parentOf(ctx, n, body)
+	parent, parentErr := backportParent(ctx, w.src, w.repo, n, body)
 	if parentErr != nil {
 		return parentErr
 	}

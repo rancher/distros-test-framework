@@ -37,6 +37,9 @@ func (s *Scheduler) watch(ctx context.Context, st *runState, ctrl string, r *run
 				// the queue answered: still waiting to start, or started
 				r.seen = now
 				r.buildURL = u
+				if u != "" {
+					s.markBuild(ctx, b, u)
+				}
 			}
 		}
 		if r.buildURL != "" {

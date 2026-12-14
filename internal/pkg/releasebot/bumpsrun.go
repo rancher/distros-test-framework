@@ -63,27 +63,19 @@ type executor struct {
 	} `json:"currentExecutable"`
 }
 
-// BusyLimit caps our builds at busy while other bot builds run (running lists the bot's; ours told by
-// job path, as a queued one holds a slot); the count is cached for ttl, and an unreadable one is busy.
-func BusyLimit(
-	running func(context.Context) ([]string, error), ourJobs []string, busy int, ttl time.Duration,
-) func(string, int, int) int {
-	return ControllerLimit(running, nil, ourJobs, busy, 0, ttl)
-}
+// BuildLimit adjusts the controller limit using only confirmed Jenkins build URLs for this run.
+type BuildLimit func(controller string, configured int, builds []string) int
 
-// ControllerLimit is the limit for our next build on a controller: idle (when above the configured one)
-// while no other build at all runs there (all lists every running build), busy while another bot's build
-// runs (bot lists those), else the configured one. Counts are cached for ttl; an unreadable count is never
-// idle and, for bot, is busy.
+// ControllerLimit caches the count of other builds. An unreadable bot list counts as busy.
 func ControllerLimit(
-	bot, all func(context.Context) ([]string, error), ourJobs []string, busy, idle int, ttl time.Duration,
-) func(string, int, int) int {
+	bot, all func(context.Context) ([]string, error), busy, idle int, ttl time.Duration,
+) BuildLimit {
 	var (
 		mu                  sync.Mutex
 		at                  time.Time
-		botOthers, anyOther = -1, -1
+		botOthers, anyOther int
 	)
-	count := func(list func(context.Context) ([]string, error), ours int) int {
+	count := func(list func(context.Context) ([]string, error), ours []string) int {
 		if list == nil {
 			return -1
 		}
@@ -95,10 +87,20 @@ func ControllerLimit(
 			return -1
 		}
 
-		return otherBuilds(builds, ourJobs, ours)
+		others := 0
+		for _, b := range builds {
+			oursRunning := slices.ContainsFunc(ours, func(u string) bool {
+				return strings.TrimRight(u, "/") == strings.TrimRight(b, "/")
+			})
+			if !oursRunning {
+				others++
+			}
+		}
+
+		return others
 	}
 
-	return func(_ string, configured, ours int) int {
+	return func(_ string, configured int, ours []string) int {
 		mu.Lock()
 		defer mu.Unlock()
 
@@ -106,31 +108,15 @@ func ControllerLimit(
 			at = time.Now()
 			botOthers, anyOther = count(bot, ours), count(all, ours)
 		}
-		if idle > configured && anyOther == 0 {
-			return idle
-		}
-		// unknown counts as busy
 		if busy > 0 && botOthers != 0 {
 			return min(configured, busy)
+		}
+		if idle > configured && anyOther == 0 {
+			return idle
 		}
 
 		return configured
 	}
-}
-
-// otherBuilds counts the running bot builds that are not ours: those of other jobs, plus any of our
-// jobs' builds beyond the ours we hold (another captain's bot running the same job).
-func otherBuilds(builds, ourJobs []string, ours int) int {
-	mine, others := 0, 0
-	for _, b := range builds {
-		if slices.ContainsFunc(ourJobs, func(job string) bool { return strings.Contains(b, job) }) {
-			mine++
-		} else {
-			others++
-		}
-	}
-
-	return others + max(mine-ours, 0)
 }
 
 // BumpRun is a bump run's plan and jobs, saved for its resume and MDs; Final is the progress it ended
@@ -199,9 +185,8 @@ func (a *App) PrepareJobs(jobs []JenkinsJob) (*prepared, error) {
 	return &prepared{Plan: plan, Matrix: matrix, GitHub: a.cfg.NewGitHub(a.cfg.GitHubToken)}, nil
 }
 
-// ControllerBusyLimit is BusyLimit on the named controller for our jobs (their paths), with the
-// app's credentials.
-func (a *App) ControllerBusyLimit(controller string, jobs []string, busy int) (func(string, int, int) int, error) {
+// ControllerBusyLimit checks the load on a single controller for a bump run.
+func (a *App) ControllerBusyLimit(controller string, busy int) (BuildLimit, error) {
 	matrix, matrixErr := a.loadMatrix()
 	if matrixErr != nil {
 		return nil, matrixErr
@@ -213,44 +198,25 @@ func (a *App) ControllerBusyLimit(controller string, jobs []string, busy int) (f
 		return nil, fmt.Errorf("no credentials for controller %s (JENKINS_%s_AUTH)", controller, strings.ToUpper(controller))
 	}
 
-	ourJobs := make([]string, 0, len(jobs))
-	for _, path := range jobs {
-		ourJobs = append(ourJobs, strings.TrimPrefix(j.jobURL(path), j.BaseURL)+"/")
-	}
-
 	idle := matrix.Controller[controller].IdleMaxConcurrent
 
-	return ControllerLimit(j.RunningBuilds, j.AllRunningBuilds, ourJobs, busy, idle, 2*time.Minute), nil
+	return ControllerLimit(j.RunningBuilds, j.AllRunningBuilds, busy, idle, 2*time.Minute), nil
 }
 
-// ReleaseLimit is the release run's Scheduler.LimitFor: per controller, ControllerLimit with every matrix
-// job on it as ours (a controller without credentials keeps its configured limit).
-func (a *App) ReleaseLimit(busy int) (func(string, int, int) int, error) {
+// ReleaseLimit checks each controller that has credentials.
+func (a *App) ReleaseLimit(busy int) (BuildLimit, error) {
 	matrix, matrixErr := a.loadMatrix()
 	if matrixErr != nil {
 		return nil, matrixErr
 	}
 
-	paths := map[string][]string{}
-	for i := range matrix.Jobs {
-		job := &matrix.Jobs[i]
-		paths[job.Controller] = append(paths[job.Controller], job.Path)
-		if job.Baler != "" {
-			paths[balerController] = append(paths[balerController], job.Baler)
-		}
-	}
-
-	limits := map[string]func(string, int, int) int{}
+	limits := map[string]BuildLimit{}
 	for name, j := range a.controllerClients(matrix) {
-		ourJobs := make([]string, 0, len(paths[name]))
-		for _, path := range paths[name] {
-			ourJobs = append(ourJobs, strings.TrimPrefix(j.jobURL(path), j.BaseURL)+"/")
-		}
 		idle := matrix.Controller[name].IdleMaxConcurrent
-		limits[name] = ControllerLimit(j.RunningBuilds, j.AllRunningBuilds, ourJobs, busy, idle, 2*time.Minute)
+		limits[name] = ControllerLimit(j.RunningBuilds, j.AllRunningBuilds, busy, idle, 2*time.Minute)
 	}
 
-	return func(controller string, configured, ours int) int {
+	return func(controller string, configured int, ours []string) int {
 		if limit, ok := limits[controller]; ok {
 			return limit(controller, configured, ours)
 		}
@@ -373,12 +339,38 @@ func missingEvidence(checks []BumpCheck, version string, results []BumpResult) s
 		return "no version line"
 	}
 	for _, c := range checks {
-		if len(resultFor(results, &c).Output) == 0 {
+		output := resultFor(results, &c).Output
+		if len(output) == 0 {
 			return "no output for " + c.What
+		}
+		if fields := strings.Fields(c.What); len(fields) >= 2 && fields[1] == "image" && !hasImageTag(output, c.Expected) {
+			return "no exact tag for " + c.What
 		}
 	}
 
 	return ""
+}
+
+// Check the actual image or chart value even for saved jobs that used a substring assertion.
+func hasImageTag(output []string, expected string) bool {
+	for _, line := range output {
+		value, _, _ := strings.Cut(line, "#")
+		for _, field := range strings.Fields(value) {
+			ref := strings.Trim(field, `"'`)
+			if strings.HasPrefix(expected, "rancher/") {
+				ref, _, _ = strings.Cut(ref, "@")
+				if strings.HasSuffix(ref, "/"+expected) {
+					return true
+				}
+			}
+
+			if ref == expected {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // WriteBumpMDs writes <dir>/<product>-bumps-release-<month>.md (or a free -N name) for each product

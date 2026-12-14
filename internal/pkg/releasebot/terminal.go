@@ -25,7 +25,7 @@ type TerminalRun struct {
 	User string
 
 	// LimitFor sets a controller's limit before each trigger (Scheduler.LimitFor); may be nil.
-	LimitFor func(controller string, configured, ours int) int
+	LimitFor BuildLimit
 
 	mu   sync.Mutex
 	last *SavedTerminalRun
@@ -85,9 +85,9 @@ func (t *TerminalRun) Execute(ctx context.Context, a *App, p *prepared, request 
 func (t *TerminalRun) Resume(ctx context.Context, a *App, saved *SavedTerminalRun, failures *FailureTriage) error {
 	t.print("Resuming %q, started %s UTC.", saved.Request, saved.Started.Format("2006-01-02 15:04"))
 
-	return t.drive(ctx, saved, func(rc *RunControl) error {
-		progress := saved.Progress.clone()
+	progress := saved.Progress.clone()
 
+	return t.drive(ctx, saved, func(rc *RunControl) error {
 		return a.Resume(ctx, &progress, a.runHooks(rc, nil, failures))
 	})
 }
@@ -107,8 +107,8 @@ func (t *TerminalRun) drive(ctx context.Context, saved *SavedTerminalRun, body f
 		Save: func(p Progress) error {
 			t.mu.Lock()
 			defer t.mu.Unlock()
-			// A typed stop is kept before the scheduler sees it; the copy is the run's own to change.
-			p.Stopped = p.Stopped || saved.Progress.Stopped
+			// A save can beat the stop handler to this lock after the channel closes.
+			p.Stopped = p.Stopped || saved.Progress.Stopped || stopRequested(stop)
 			saved.Progress = p.clone()
 
 			return t.writeLocked(saved)
@@ -116,9 +116,10 @@ func (t *TerminalRun) drive(ctx context.Context, saved *SavedTerminalRun, body f
 	}
 	stopRun := func() {
 		stopOnce.Do(func() {
+			// Signal immediately, even during a save just before a job is submitted.
 			close(stop)
+
 			t.mu.Lock()
-			// a restart right after keeps the run stopped
 			saved.Progress.Stopped = true
 			_ = t.writeLocked(saved)
 			t.mu.Unlock()
@@ -130,6 +131,9 @@ func (t *TerminalRun) drive(ctx context.Context, saved *SavedTerminalRun, body f
 	}
 
 	err := body(rc)
+
+	// Wait for a stop already being saved, or prevent a late stop from recreating the file.
+	stopOnce.Do(func() {})
 
 	shutdown := ctx.Err() != nil && errors.Is(err, context.Canceled)
 	notResumed := errors.Is(err, errResumeFailed)
@@ -170,8 +174,8 @@ func (t *TerminalRun) report(err error, shutdown, notResumed, uncertain bool) {
 	case notResumed:
 		t.print("%v\nThe run stays saved in %s; fix the cause and start again with -resume.", err, t.StatePath)
 	case errors.Is(err, errUnreconciledBuilds):
-		t.print("Release plan finished; some builds stayed in unknown state: %v\nThe run stays saved in %s: "+
-			"-resume watches them again, or remove the file once you checked them on jenkins.", err, t.StatePath)
+		t.print("The release plan ended with unresolved builds. %v\nPolling has stopped. "+
+			"Check the builds in Jenkins. Remove %s only once they have stopped.", err, t.StatePath)
 	case uncertain:
 		t.print("%v\nIts workflows may have been dispatched, so the run stays saved in %s: check GitHub "+
 			"Actions and Qase for this request, then remove that file before asking again.", err, t.StatePath)
@@ -200,7 +204,7 @@ func (t *TerminalRun) readCommands(rc *RunControl, commands chan<- Command, stop
 			t.print("%s", rc.Status())
 		case len(words) == 1 && action == "stop":
 			stopRun()
-			t.print("Stopped: no new job will start; running builds are followed until they finish.")
+			t.print("Stopped. The bot will follow jobs already submitted to Jenkins, including queued jobs.")
 		case (action == CommandRetry || action == CommandSkip || action == CommandTriage) && len(words) <= 3 &&
 			len(words) >= 2:
 			t.send(commands, action, words[1:])

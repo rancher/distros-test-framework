@@ -46,7 +46,7 @@ type RunControl struct {
 	Go    <-chan struct{}
 
 	// LimitFor sets a controller's limit before each trigger (Scheduler.LimitFor); may be nil.
-	LimitFor func(controller string, configured, ours int) int
+	LimitFor BuildLimit
 
 	mu     sync.Mutex
 	status func() string
@@ -641,8 +641,8 @@ func (l *Listener) onStop(ctx context.Context, e *slack.Event) {
 		_ = l.saveLocked()
 	}
 	l.mu.Unlock()
-	l.post(ctx, e.Channel, e.ThreadTS, "Stopped by <@"+e.User+">: no new job will start; running builds are "+
-		"followed until they finish.")
+	l.post(ctx, e.Channel, e.ThreadTS, "Stopped by <@"+e.User+">. The bot will follow jobs "+
+		"already submitted to Jenkins, including queued jobs.")
 }
 
 // start runs an admitted plan in the background.

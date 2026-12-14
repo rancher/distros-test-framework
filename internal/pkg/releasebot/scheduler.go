@@ -91,9 +91,8 @@ type Scheduler struct {
 	WatchLimit time.Duration
 	Now        func() time.Time
 
-	// LimitFor, when set, replaces a controller's MaxConcurrent before each trigger (ours: its slots in
-	// use): lower while other bots' builds run there, higher while nothing else does.
-	LimitFor func(controller string, configured, ours int) int
+	// LimitFor adjusts MaxConcurrent before each trigger based on other builds on the controller.
+	LimitFor BuildLimit
 
 	// TriggerBackoff (default 5m): after a trigger's outcome is unknown, no run triggers on that
 	// controller for this long, so one outage does not fill its slots with unknown builds.
@@ -409,18 +408,36 @@ func (s *Scheduler) drain(st *runState) {
 		st.finish(o)
 		delete(st.triaging, k)
 	}
-	s.notify("info", "stopped: no new job will start; %d running builds are followed", st.liveCount())
+	s.notify("info", "stopped submitting jobs. Following %d queued or running builds", st.liveCount())
+}
+
+// A queue item holds a slot but does not identify a running build.
+func (s *Scheduler) controllerLimit(st *runState, controller string) int {
+	configured := s.Limits[controller].MaxConcurrent
+	if s.LimitFor == nil {
+		return configured
+	}
+
+	var urls []string
+	for _, r := range st.active[controller] {
+		if r.buildURL != "" {
+			urls = append(urls, r.buildURL)
+		}
+	}
+
+	return s.LimitFor(controller, configured, urls)
 }
 
 // startWhatFits walks pending jobs in plan order and reports whether any was started or resolved.
 func (s *Scheduler) startWhatFits(ctx context.Context, st *runState) bool {
-	if ctx.Err() != nil {
-		// canceled: nothing is sent, Run reports the pending jobs
-		return false
-	}
 	progressed := false
 	var rest []JenkinsJob
 	for i := range st.pending {
+		if stopRequested(s.Stop) || ctx.Err() != nil {
+			rest = append(rest, st.pending[i:]...)
+			break
+		}
+
 		j := st.pending[i]
 
 		ready, blocker := st.depsState(&j)
@@ -449,14 +466,11 @@ func (s *Scheduler) startWhatFits(ctx context.Context, st *runState) bool {
 			continue
 		}
 
-		// A trigger can take a while: re-check stop and cancellation before each one.
+		// The capacity check may block on Jenkins while the captain stops the run.
+		limit := s.controllerLimit(st, j.Controller)
 		if stopRequested(s.Stop) || ctx.Err() != nil {
 			rest = append(rest, st.pending[i:]...)
 			break
-		}
-		limit := s.Limits[j.Controller].MaxConcurrent
-		if s.LimitFor != nil {
-			limit = s.LimitFor(j.Controller, limit, s.Capacity.InUse(j.Controller))
 		}
 		if !s.Capacity.acquire(j.Controller, limit) {
 			rest = append(rest, j)
@@ -465,7 +479,7 @@ func (s *Scheduler) startWhatFits(ctx context.Context, st *runState) bool {
 
 		if !s.trigger(ctx, st, b, &j) {
 			s.Capacity.release(j.Controller)
-			// not sent: the run state could not be saved
+			// Stopped, canceled or unable to save the run state.
 			rest = append(rest, st.pending[i:]...)
 			break
 		}
@@ -479,7 +493,7 @@ func (s *Scheduler) startWhatFits(ctx context.Context, st *runState) bool {
 func (s *Scheduler) trigger(ctx context.Context, st *runState, b Builder, j *JenkinsJob) (sent bool) {
 	// Saved before sending: a restart mid-trigger then knows a build may exist.
 	st.triggering = j
-	if err := s.journal(st); err != nil {
+	if err := s.journal(st); err != nil || stopRequested(s.Stop) || ctx.Err() != nil {
 		st.triggering = nil
 		return false
 	}
@@ -645,7 +659,7 @@ type buildMarker interface {
 	MarkBuild(ctx context.Context, buildURL string) error
 }
 
-// markBuild labels a started build for other bots' BusyLimit; a failure only means they will not count it.
+// markBuild labels a started build for other bots; a failure only means they will not count it.
 func (s *Scheduler) markBuild(ctx context.Context, b Builder, buildURL string) {
 	m, ok := b.(buildMarker)
 	if !ok {
