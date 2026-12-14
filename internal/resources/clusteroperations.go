@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"os"
@@ -250,25 +251,20 @@ func PrintClusterState() {
 	LogLevel("info", "Current cluster state:\n%s\n", res)
 }
 
-// FetchIngressIP returns the ingress IP of the given namespace.
-func FetchIngressIP(namespace string) (ingressIPs []string, err error) {
-	res, err := RunCommandHost(
-		"kubectl get ingress -n " +
-			namespace +
-			"  -o jsonpath='{.items[0].status.loadBalancer.ingress[*].ip}' --kubeconfig=" +
-			KubeConfigFile,
-	)
+// FetchIngressIPs reads the addresses of the named Ingress in a possibly shared namespace.
+func FetchIngressIPs(ctx context.Context, namespace, name string) ([]string, error) {
+	out, err := RunHostArgsQuietContext(ctx, "kubectl", "get", "ingress", name, "-n", namespace,
+		"--kubeconfig", KubeConfigFile, "-o", "jsonpath={.status.loadBalancer.ingress[*].ip}")
 	if err != nil {
-		return nil, ReturnLogError("failed to fetch ingress IP: %w\n", err)
+		return nil, fmt.Errorf("get ingress %s/%s: %w", namespace, name, err)
 	}
 
-	ingressIP := strings.Trim(res, " ")
-	if ingressIP == "" {
-		return nil, nil
+	ips := strings.Fields(out)
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("ingress %s/%s has no published IP", namespace, name)
 	}
-	ingressIPs = strings.Split(ingressIP, " ")
 
-	return ingressIPs, nil
+	return ips, nil
 }
 
 func FetchToken(product, ip string) (string, error) {

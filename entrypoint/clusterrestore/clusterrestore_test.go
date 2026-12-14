@@ -30,7 +30,7 @@ var _ = Describe("Test:", func() {
 	})
 
 	It("Verifies Ingress Before Restore", func() {
-		testcase.TestIngress(true, false)
+		testcase.TestIngress(cluster, true, false)
 	})
 
 	It("Verifies NodePort Service Before Restore", func() {
@@ -57,7 +57,7 @@ var _ = Describe("Test:", func() {
 	})
 
 	It("Verifies Ingress after Restore on existing deployment", func() {
-		testcase.TestIngress(false, false)
+		testcase.TestIngress(cluster, false, false)
 	})
 })
 

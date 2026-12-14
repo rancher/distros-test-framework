@@ -42,7 +42,7 @@ var _ = Describe("Test:", func() {
 	})
 
 	It("Verifies Ingress before service restarts", func() {
-		testcase.TestIngress(true, false)
+		testcase.TestIngress(cluster, true, false)
 	})
 
 	if cluster.Config.Product == "k3s" {
@@ -87,7 +87,7 @@ var _ = Describe("Test:", func() {
 	})
 
 	It("Verifies Ingress after service restarts", func() {
-		testcase.TestIngress(false, true)
+		testcase.TestIngress(cluster, false, true)
 	})
 
 	It("Verifies Daemonset", func() {

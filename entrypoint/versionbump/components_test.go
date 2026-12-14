@@ -161,7 +161,7 @@ var _ = Describe("Components Version Upgrade:", func() {
 	})
 
 	It("Verifies Ingress", func() {
-		testcase.TestIngress(true, true)
+		testcase.TestIngress(cluster, true, true)
 	})
 
 	if cluster.Config.Product == "k3s" {

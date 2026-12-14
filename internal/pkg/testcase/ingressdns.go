@@ -1,9 +1,14 @@
 package testcase
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net/netip"
 	"os"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/rancher/distros-test-framework/internal/pkg/assert"
 	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
@@ -17,7 +22,7 @@ const (
 	nslookup      = "kubernetes.default.svc.cluster.local"
 )
 
-func TestIngress(applyWorkload, deleteWorkload bool) {
+func TestIngress(cluster *driver.Cluster, applyWorkload, deleteWorkload bool) {
 	var workloadErr error
 	if applyWorkload {
 		workloadErr = resources.ManageWorkload("apply", "ingress.yaml")
@@ -29,22 +34,119 @@ func TestIngress(applyWorkload, deleteWorkload bool) {
 	err := assert.ValidateOnHost(getIngressRunning+resources.KubeConfigFile, statusRunning)
 	Expect(err).NotTo(HaveOccurred())
 
-	ingressIps, err := resources.FetchIngressIP("test-ingress")
-	Expect(err).NotTo(HaveOccurred(), "Ingress ip is not returned")
-
-	for _, ip := range ingressIps {
-		err = assert.CheckComponentCmdNode("curl -s --header host:foo1.bar.com"+
-			" http://"+ip+"/name.html",
-			ip,
-			"test-ingress",
-		)
+	probe := ingressProbe{
+		namespace: "test-ingress",
+		name:      "test-ingress",
+		host:      "foo1.bar.com",
+		expected:  "test-ingress",
 	}
-	Expect(err).NotTo(HaveOccurred())
+	probe.verify(cluster)
 
 	if deleteWorkload {
 		workloadErr = resources.ManageWorkload("delete", "ingress.yaml")
 		Expect(workloadErr).NotTo(HaveOccurred(), "Ingress manifest not deleted")
 	}
+}
+
+type ingressProbe struct {
+	namespace string
+	name      string
+	host      string
+	expected  string
+	bastion   string
+}
+
+func (p *ingressProbe) verify(cluster *driver.Cluster) {
+	Eventually(func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		return p.check(ctx, cluster, resources.RunCommandOnNodeContext)
+	}, "120s", "5s").Should(Succeed(), "verify ingress %s/%s", p.namespace, p.name)
+}
+
+func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster,
+	run func(context.Context, string, string) (string, error),
+) error {
+	nodes := cluster.ServerIPs
+	if agentDisabled(cluster.Config.ServerFlags) {
+		nodes = cluster.AgentIPs
+	}
+
+	if len(nodes) == 0 || nodes[0] == "" {
+		return errors.New("no cluster node available for the ingress request")
+	}
+
+	ips, err := resources.FetchIngressIPs(ctx, p.namespace, p.name)
+	if err != nil {
+		return err
+	}
+
+	// The dual-stack bastion can reach external addresses but has no route to ClusterIPs.
+	var serviceIPs []string
+	if p.bastion != "" {
+		out, svcErr := resources.RunHostArgsQuietContext(ctx, "kubectl", "get", "services", "-n", "kube-system",
+			"--kubeconfig", resources.KubeConfigFile, "-o", "jsonpath={.items[*].spec.clusterIPs[*]}")
+		if svcErr != nil {
+			return fmt.Errorf("get ingress controller service IPs: %w", svcErr)
+		}
+
+		serviceIPs = strings.Fields(out)
+	}
+
+	for _, ip := range ips {
+		source := nodes[0]
+		if p.bastion != "" && !slices.Contains(serviceIPs, ip) {
+			source = p.bastion
+		}
+
+		cmd, cmdErr := p.curlCommand(ip)
+		if cmdErr != nil {
+			return cmdErr
+		}
+
+		result, runErr := run(ctx, cmd, source)
+		if runErr != nil {
+			return fmt.Errorf("probe ingress at %s: %w", ip, runErr)
+		}
+
+		if responseErr := p.checkResponse(ip, result); responseErr != nil {
+			return responseErr
+		}
+
+		resources.LogLevel("info", "Ingress %s/%s at %s returned HTTP 200 with %q", p.namespace, p.name, ip, p.expected)
+	}
+
+	return nil
+}
+
+func (p *ingressProbe) checkResponse(ip, result string) error {
+	sep := strings.LastIndexByte(result, '\n')
+	if sep < 0 {
+		return fmt.Errorf("ingress at %s returned no response body", ip)
+	}
+
+	if status := result[sep+1:]; status != "200" {
+		return fmt.Errorf("ingress at %s returned HTTP %s", ip, status)
+	}
+
+	if !strings.Contains(result[:sep], p.expected) {
+		return fmt.Errorf("ingress at %s returned HTTP 200 without %q", ip, p.expected)
+	}
+
+	return nil
+}
+
+func (p *ingressProbe) curlCommand(ip string) (string, error) {
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return "", fmt.Errorf("parse ingress IP: %w", err)
+	}
+
+	url := "http://" + netip.AddrPortFrom(addr, 80).String() + "/name.html"
+
+	return `curl -qsS --noproxy '*' --connect-timeout 5 --max-time 10 -w '\n%{http_code}' -H ` +
+		resources.ShellQuote("Host: "+p.host) + " " + resources.ShellQuote(url), nil
 }
 
 func TestDNSAccess(applyWorkload, deleteWorkload bool) {

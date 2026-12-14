@@ -69,10 +69,12 @@ func AddTestCases(cluster *driver.Cluster, names []string) ([]testCase, error) {
 func addTestCaseMap(cluster *driver.Cluster) map[string]testCase {
 	return map[string]testCase{
 		"TestDaemonset":        testcase.TestDaemonset,
-		"TestIngress":          testcase.TestIngress,
 		"TestDNSAccess":        testcase.TestDNSAccess,
 		"TestServiceClusterIP": testcase.TestServiceClusterIP,
 		"TestServiceNodePort":  testcase.TestServiceNodePort,
+		"TestIngress": func(applyWorkload, deleteWorkload bool) {
+			testcase.TestIngress(cluster, applyWorkload, deleteWorkload)
+		},
 		"TestLocalPathProvisionerStorage": func(applyWorkload, deleteWorkload bool) {
 			testcase.TestLocalPathProvisionerStorage(cluster, applyWorkload, deleteWorkload)
 		},

@@ -53,7 +53,7 @@ var _ = Describe("Test:", func() {
 	})
 
 	It("Verifies Ingress After Reset", func() {
-		testcase.TestIngress(true, true)
+		testcase.TestIngress(cluster, true, true)
 	})
 
 	It("Verifies Daemonset After Reset", func() {
