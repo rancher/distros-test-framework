@@ -65,14 +65,18 @@ Available flags to create your tests with some data examples:
 - $ -expectedValue "v0.0.21"
 - $ -expectedValueUpgrade "v0.0.24"
 - $ -installVersionOrCommit 257fa2c54cda332e42b8aae248c152f4d1898218
-- $ -applyWorkload true
-- $ -deleteWorkload true
+- $ -applyWorkload=true
+- $ -deleteWorkload=true
 - $ -testCase "TestLocalPathProvisionerStorage"
 - $ -workloadName "bandwidth-annotations.yaml"
 - $ -description "Description of your test"
 ```
 
 * All non-boolean arguments are comma separated in case you need to send more than 1.
+
+* The suite rejects unknown `-testCase` names before cluster setup.
+  Use `-testCase "TestDNSAccess,TestSelinuxEnabled,TestSelinuxEnforcement"` to run the DNS and SELinux checks in that order.
+  Both `TestDNSAccess` and `TestDnsAccess` run the same DNS check.
 
 * If you need to provide multiple commands as a single command, use the colon separator ":" to separate those commands as shown in the example below:
 The shell command separators can also be used within the commands like ";" , "|" , "&&" etc.
