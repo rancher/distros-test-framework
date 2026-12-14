@@ -29,8 +29,8 @@ func (r *RancherDay1) WriteEvidence(specs []types.SpecReport, heading string, se
 	return r.writeEvidence("kdm-evidence.md", specs, heading, sections, false)
 }
 
-// WriteShortEvidence writes kdm-evidence-short.md: the same pass/fail gate and header, but only the
-// sections' screenshots (e.g. the dropdowns and the final cluster list), without the list of every check.
+// WriteShortEvidence writes kdm-evidence-short.md: the same gate, header (KDM, versions tested) and list of
+// tests performed, but only the sections' screenshots, e.g. the dropdowns and the final cluster list.
 func (r *RancherDay1) WriteShortEvidence(
 	specs []types.SpecReport, heading string, sections []EvidenceSection,
 ) (string, error) {
@@ -70,7 +70,7 @@ func (r *RancherDay1) evidence(
 	} else {
 		line("Every spec that ran passed. Paste the text between the lines into the KDM issue, and drag each " +
 			"listed file from `screenshots/` in where it is named.\n\n---\n")
-		r.kdmComment(&b, passed, heading, sections, rel, short)
+		r.kdmComment(&b, passed, heading, sections, rel)
 		line("\n---")
 	}
 
@@ -104,7 +104,7 @@ func inSections(sections []EvidenceSection, spec, path string) bool {
 }
 
 func (r *RancherDay1) kdmComment(b *strings.Builder, passed []*types.SpecReport, heading string,
-	sections []EvidenceSection, rel func(string) string, short bool,
+	sections []EvidenceSection, rel func(string) string,
 ) {
 	line := func(format string, a ...any) { fmt.Fprintf(b, format+"\n", a...) }
 	versions := make([]string, len(r.Targets))
@@ -128,14 +128,10 @@ func (r *RancherDay1) kdmComment(b *strings.Builder, passed []*types.SpecReport,
 		}
 	}
 
+	line("\n### Tests performed\n")
 	byName := map[string]*types.SpecReport{}
-	if !short {
-		line("\n### Tests performed\n")
-	}
 	for _, s := range passed {
-		if !short {
-			line("- %s", s.LeafNodeText)
-		}
+		line("- %s", s.LeafNodeText)
 		byName[s.LeafNodeText] = s
 	}
 

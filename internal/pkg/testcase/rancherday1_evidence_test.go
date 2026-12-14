@@ -116,14 +116,16 @@ func TestWriteEvidenceNothingPassed(t *testing.T) {
 	}
 }
 
-func TestWriteShortEvidence(t *testing.T) {
+// shortRun writes kdm-evidence-short.md for a k3s run whose reboot spec has a before and an after screenshot.
+func shortRun(t *testing.T, upgrade types.SpecState) string {
+	t.Helper()
 	dir := t.TempDir()
 	shot := func(name string) string { return filepath.Join(dir, "screenshots", name) }
 	specs := []types.SpecReport{
 		evidenceSpec("create", types.SpecStatePassed, shot("02-create-dropdown.png"), shot("03-create-cni-dropdown.png")),
 		evidenceSpec("provision", types.SpecStatePassed, shot("04-custom-provisioned.png")),
 		evidenceSpec("edit dropdown", types.SpecStatePassed, shot("05-import-upgrade-dropdown.png")),
-		evidenceSpec("upgrade", types.SpecStatePassed, shot("06-imported-upgraded.png")),
+		evidenceSpec("upgrade", upgrade, shot("06-imported-upgraded.png")),
 		evidenceSpec("reboot", types.SpecStatePassed,
 			shot("07-"+PreRebootShot+".png"), shot("08-rancher-after-host-reboot.png")),
 	}
@@ -131,15 +133,12 @@ func TestWriteShortEvidence(t *testing.T) {
 		Product: "k3s", Version: "v1.37.4-rc1+k3s1", DataURL: "https://example.com/data.json",
 		Targets: []Target{{Version: "v1.37.4-rc1+k3s1"}},
 	}}
-	sections := []EvidenceSection{
+	path, err := r.WriteShortEvidence(specs, "K3S", []EvidenceSection{
 		{Title: "Create cluster dropdown", Specs: []string{"create"}},
 		{Title: "Imported cluster upgrade dropdown", Specs: []string{"edit dropdown"}},
-		{
-			Title: "Final cluster list before the host reboot", Specs: []string{"reboot"},
-			Shot: func(p string) bool { return strings.Contains(p, PreRebootShot) },
-		},
-	}
-	path, err := r.WriteShortEvidence(specs, "K3S", sections)
+		{Title: "Final cluster list before the host reboot", Specs: []string{"reboot"},
+			Shot: func(p string) bool { return strings.Contains(p, PreRebootShot) }},
+	})
 	if err != nil || filepath.Base(path) != "kdm-evidence-short.md" {
 		t.Fatalf("WriteShortEvidence = %s, %v", path, err)
 	}
@@ -147,8 +146,17 @@ func TestWriteShortEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := string(b)
+
+	return string(b)
+}
+
+func TestWriteShortEvidence(t *testing.T) {
+	got := shortRun(t, types.SpecStatePassed)
 	for _, want := range []string{
+		"## Rancher v2.16.2 on v1.37.4-rc1+k3s1\n",
+		"### KDM\nhttps://example.com/data.json\n",
+		"### Versions tested\n\n- Rancher v2.16.2 on a k3s v1.37.4-rc1+k3s1 host cluster\n- v1.37.4-rc1+k3s1\n",
+		"### Tests performed\n\n- create\n- provision\n- edit dropdown\n- upgrade\n- reboot\n",
 		"### Create cluster dropdown\n\n- create: `screenshots/02-create-dropdown.png`, " +
 			"`screenshots/03-create-cni-dropdown.png`\n",
 		"### Imported cluster upgrade dropdown\n\n- edit dropdown: `screenshots/05-import-upgrade-dropdown.png`\n",
@@ -159,17 +167,15 @@ func TestWriteShortEvidence(t *testing.T) {
 			t.Errorf("short evidence lacks %q:\n%s", want, got)
 		}
 	}
-	for _, bad := range []string{"after-host-reboot", "custom-provisioned", "imported-upgraded", "### Tests performed"} {
+	for _, bad := range []string{"after-host-reboot", "custom-provisioned", "imported-upgraded"} {
 		if strings.Contains(got, bad) {
 			t.Errorf("short evidence contains %q:\n%s", bad, got)
 		}
 	}
+}
 
-	specs[3].State = types.SpecStateFailed
-	if _, err = r.WriteShortEvidence(specs, "K3S", sections); err != nil {
-		t.Fatal(err)
-	}
-	if b, _ = os.ReadFile(path); !strings.Contains(string(b), "**Do not post this run to the KDM issue.**") {
-		t.Errorf("a failed run must block the short comment too:\n%s", b)
+func TestWriteShortEvidenceBlocksFailedRun(t *testing.T) {
+	if got := shortRun(t, types.SpecStateFailed); !strings.Contains(got, "**Do not post this run to the KDM issue.**") {
+		t.Errorf("a failed run must block the short comment too:\n%s", got)
 	}
 }
