@@ -78,6 +78,9 @@ Available flags to create your tests with some data examples:
   Use `-testCase "TestDNSAccess,TestSelinuxEnabled,TestSelinuxEnforcement"` to run the DNS and SELinux checks in that order.
   Both `TestDNSAccess` and `TestDnsAccess` run the same DNS check.
 
+* With `-installVersionOrCommit`, the suite runs each selected test once before the upgrade and once after it succeeds.
+  Run `TestUninstallPolicy` separately without `-installVersionOrCommit`. It removes the installation even with `-destroy=false`.
+
 * If you need to provide multiple commands as a single command, use the colon separator ":" to separate those commands as shown in the example below:
 The shell command separators can also be used within the commands like ";" , "|" , "&&" etc.
 -cmd "kubectl describe pod -n kube-system local-path-provisioner- :  | grep -i Image"

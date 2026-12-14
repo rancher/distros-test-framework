@@ -40,11 +40,13 @@ func TestMain(m *testing.M) {
 	flag.StringVar(&customflag.ServiceFlag.TestTemplateConfig.Description, "description", "", "Description of the test")
 	flag.Parse()
 
-	if nameErr := template.ValidateTestCaseNames(customflag.TestCaseNameFlag); nameErr != nil {
-		resources.LogLevel("error", "%v", nameErr)
+	names := customflag.TestCaseNameFlag
+	if validationErr := template.ValidateVersionBump(names, customflag.ServiceFlag.InstallMode.String()); validationErr != nil {
+		resources.LogLevel("error", "%v", validationErr)
 		os.Exit(1)
 	}
-	customflag.ServiceFlag.TestTemplateConfig.TestFuncNames = customflag.TestCaseNameFlag
+
+	customflag.ServiceFlag.TestTemplateConfig.TestFuncNames = names
 
 	cfg, err = config.AddEnv()
 	if err != nil {

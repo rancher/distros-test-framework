@@ -14,16 +14,13 @@ import (
 	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
 )
 
-// upgradeVersion upgrades the product version.
-func upgradeVersion(cluster *driver.Cluster, template TestTemplate, k8sClient *k8s.Client, version string) error {
-	err := testcase.TestUpgradeClusterManual(cluster, k8sClient, version)
+func upgradeVersion(cluster *driver.Cluster, version string) error {
+	client, err := k8s.AddClient()
 	if err != nil {
-		return err
+		return fmt.Errorf("create Kubernetes client: %w", err)
 	}
 
-	updateExpectedValue(template)
-
-	return nil
+	return testcase.TestUpgradeClusterManual(cluster, client, version)
 }
 
 // updateExpectedValue updates the expected values getting the values from flag ExpectedValueUpgrade.
@@ -33,10 +30,7 @@ func updateExpectedValue(template TestTemplate) {
 	}
 }
 
-// executeTestCombination get a template and pass it to `processTestCombination`.
-//
-// to execute test combination on group of IPs.
-func executeTestCombination(template TestTemplate) error {
+func runVersionCommands(template TestTemplate) error {
 	currentVersion, err := currentProductVersion()
 	if err != nil {
 		return resources.ReturnLogError("failed to get current version: %w", err)
@@ -46,19 +40,13 @@ func executeTestCombination(template TestTemplate) error {
 	if ipsErr != nil {
 		return resources.ReturnLogError("failed to fetch node external IPs: %w", ipsErr)
 	}
-	processErr := processTestCombination(ips, currentVersion, &template)
-	if processErr != nil {
-		return resources.ReturnLogError("failed to process test combination: %w", processErr)
-	}
 
-	if template.TestConfig != nil {
-		testCaseWrapper(template)
-	}
-
-	return nil
+	return processTestCombination(ips, currentVersion, &template)
 }
 
 type clusterTestCase func(cluster *driver.Cluster, applyWorkload, deleteWorkload bool)
+
+const uninstallPolicy = "TestUninstallPolicy"
 
 // Keep these functions unbound so TestMain can check the names before it creates a cluster.
 var versionBumpCases = map[string]clusterTestCase{
@@ -82,7 +70,7 @@ var versionBumpCases = map[string]clusterTestCase{
 	"TestSonobuoyMixedOS": func(_ *driver.Cluster, _ bool, deleteWorkload bool) {
 		testcase.TestSonobuoyMixedOS(deleteWorkload, "0.57.2")
 	},
-	"TestUninstallPolicy": func(cluster *driver.Cluster, _, _ bool) {
+	uninstallPolicy: func(cluster *driver.Cluster, _, _ bool) {
 		testcase.TestUninstallPolicy(cluster, true)
 	},
 	"TestIngressRoute": func(cluster *driver.Cluster, applyWorkload, deleteWorkload bool) {
@@ -105,12 +93,21 @@ func clusterOnly(run func(*driver.Cluster)) clusterTestCase {
 	}
 }
 
-// ValidateTestCaseNames checks the parsed -testCase list before provisioning.
+// ValidateTestCaseNames checks the parsed -testCase list against the available callbacks.
 func ValidateTestCaseNames(names []string) error {
+	return ValidateVersionBump(names, "")
+}
+
+// ValidateVersionBump rejects unknown tests and unsafe combinations before cluster setup.
+func ValidateVersionBump(names []string, installMode string) error {
 	for _, raw := range names {
 		name := strings.TrimSpace(raw)
 		if name != "" && versionBumpCases[name] == nil {
 			return fmt.Errorf("unknown -testCase %q", name)
+		}
+
+		if name == uninstallPolicy && installMode != "" {
+			return fmt.Errorf("run %s separately without -installVersionOrCommit to preserve the upgrade target", name)
 		}
 	}
 
