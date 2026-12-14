@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +169,13 @@ func rancherServer(t *testing.T) (srv *httptest.Server, caPEM string) {
 				return
 			}
 			w.WriteHeader(http.StatusOK)
+		case "/v1/provisioning.cattle.io.clusters":
+			_, _ = w.Write([]byte(`{"data":[` +
+				`{"metadata":{"name":"local","state":{"name":"active","error":false,"transitioning":false}}},` +
+				`{"metadata":{"name":"day1-custom-1-36","state":{"name":"unavailable","error":true,` +
+				`"transitioning":false,"message":"Cluster agent is not connected"}}},` +
+				`{"metadata":{"name":"day1-import-1-36","state":{"name":"active","transitioning":true,` +
+				`"message":"Waiting for API to be available"}}}]}`))
 		case "/v1-k3s-release/releases":
 			if r.Header.Get("Authorization") != "Bearer token-abc:xyz" {
 				http.Error(w, "no auth", http.StatusUnauthorized)
@@ -205,6 +213,21 @@ func TestClientLoginAndReleases(t *testing.T) {
 	versions, err := c.ChannelReleases(ctx, "k3s")
 	if err != nil || strings.Join(versions, ",") != "v1.37.2+k3s1,v1.37.3-rc1+k3s1" {
 		t.Fatalf("ChannelReleases = %v, %v", versions, err)
+	}
+
+	states, err := c.ProvisioningClusterStates(ctx)
+	if err != nil || len(states) != 3 || !states["local"].Active() {
+		t.Fatalf("ProvisioningClusterStates = %v, %v", states, err)
+	}
+	// After a reboot the list can show Unavailable or a transition badge while Ready is already True.
+	pending := NotActive(states, []string{"local", "day1-custom-1-36", "day1-import-1-36", "day1-custom-1-35"})
+	want := []string{
+		"day1-custom-1-36: unavailable (error=true transitioning=false) Cluster agent is not connected",
+		"day1-import-1-36: active (error=false transitioning=true) Waiting for API to be available",
+		"day1-custom-1-35: not listed",
+	}
+	if !reflect.DeepEqual(pending, want) {
+		t.Fatalf("NotActive = %q, want %q", pending, want)
 	}
 
 	if err = c.Logout(ctx); err != nil || c.Token() != "" {

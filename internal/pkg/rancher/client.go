@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -96,6 +97,55 @@ func (c *Client) ChannelReleases(ctx context.Context, product string) ([]string,
 	}
 
 	return versions, nil
+}
+
+// ClusterState is the state Rancher's Steve API computes for a cluster; the cluster list shows it.
+type ClusterState struct {
+	Name          string `json:"name"`
+	Error         bool   `json:"error"`
+	Transitioning bool   `json:"transitioning"`
+	Message       string `json:"message"`
+}
+
+// Active reports whether the cluster list shows a plain Active, with no error or transition badge.
+func (s ClusterState) Active() bool { return s.Name == "active" && !s.Error && !s.Transitioning }
+
+// ProvisioningClusterStates returns every provisioning cluster's Steve state by cluster name.
+func (c *Client) ProvisioningClusterStates(ctx context.Context) (map[string]ClusterState, error) {
+	var out struct {
+		Data []struct {
+			Metadata struct {
+				Name  string       `json:"name"`
+				State ClusterState `json:"state"`
+			} `json:"metadata"`
+		} `json:"data"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/v1/provisioning.cattle.io.clusters", nil, &out); err != nil {
+		return nil, fmt.Errorf("list provisioning clusters: %w", err)
+	}
+	states := make(map[string]ClusterState, len(out.Data))
+	for _, d := range out.Data {
+		states[d.Metadata.Name] = d.Metadata.State
+	}
+
+	return states, nil
+}
+
+// NotActive describes each of names that the cluster list would not show as Active, e.g. after a reboot.
+func NotActive(states map[string]ClusterState, names []string) []string {
+	var pending []string
+	for _, n := range names {
+		st, ok := states[n]
+		switch {
+		case !ok:
+			pending = append(pending, n+": not listed")
+		case !st.Active():
+			pending = append(pending, fmt.Sprintf("%s: %s (error=%t transitioning=%t) %s",
+				n, st.Name, st.Error, st.Transitioning, strings.TrimSpace(st.Message)))
+		}
+	}
+
+	return pending
 }
 
 func (c *Client) do(ctx context.Context, method, path string, in, out any) error {

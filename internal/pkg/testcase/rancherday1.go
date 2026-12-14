@@ -203,7 +203,28 @@ func (r *RancherDay1) RebootHost() {
 		_, err := r.api.ChannelReleases(context.Background(), r.Product)
 		return err
 	}, "10m", "15s").Should(Succeed(), "rancher API not answering after the host reboot")
+	// Ready=True comes before the cluster list's state settles, so wait for Active before the screenshot.
+	r.waitClustersActive(downstream, "after the host reboot")
 	r.openAndShoot(clusterListPath, "local", "rancher-after-host-reboot")
+}
+
+// waitClustersActive waits until the cluster list would show local and each of clusters (name -> id) as a
+// plain Active, the state the screenshot is meant to record.
+func (r *RancherDay1) waitClustersActive(clusters map[string]string, when string) {
+	names := []string{"local"}
+	for name := range clusters {
+		names = append(names, name)
+	}
+	sort.Strings(names[1:])
+	var last string
+	Eventually(func(g Gomega) {
+		states, err := r.api.ProvisioningClusterStates(context.Background())
+		g.Expect(err).NotTo(HaveOccurred())
+		pending := rancher.NotActive(states, names)
+		logChange(&last, "Waiting for the clusters to show Active "+when, strings.Join(pending, "; "))
+		g.Expect(pending).To(BeEmpty())
+	}, "15m", "15s").Should(Succeed(), "clusters not Active in the cluster list %s", when)
+	resources.LogLevel("info", "Clusters Active %s: %s", when, strings.Join(names, ", "))
 }
 
 // rebootCmd delays the reboot so the SSH command returns cleanly instead of dying with the connection.
