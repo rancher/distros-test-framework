@@ -136,8 +136,10 @@ func shortRun(t *testing.T, upgrade types.SpecState) string {
 	path, err := r.WriteShortEvidence(specs, "K3S", []EvidenceSection{
 		{Title: "Create cluster dropdown", Specs: []string{"create"}},
 		{Title: "Imported cluster upgrade dropdown", Specs: []string{"edit dropdown"}},
-		{Title: "Final cluster list before the host reboot", Specs: []string{"reboot"},
-			Shot: func(p string) bool { return strings.Contains(p, PreRebootShot) }},
+		{
+			Title: "Final cluster list before the host reboot", Specs: []string{"reboot"},
+			Shot: func(p string) bool { return strings.Contains(p, PreRebootShot) },
+		},
 	})
 	if err != nil || filepath.Base(path) != "kdm-evidence-short.md" {
 		t.Fatalf("WriteShortEvidence = %s, %v", path, err)
