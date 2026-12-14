@@ -158,6 +158,9 @@ func (r *RancherDay1) RebootHost() {
 	// Rancher never retries a chart a reboot leaves pending-*, so reboot only after its charts are idle.
 	waitRancherIdle("before the host reboot", rebootQuiet, "30m")
 	downstream := r.readyDownstream("before the host reboot")
+	// Record every cluster's final state before the reboot changes anything, to compare with the one after.
+	r.waitClustersActive(downstream, "before the host reboot")
+	r.openAndShoot(clusterListPath, "local", "final-cluster-list-before-reboot")
 	ips := append(append([]string{}, r.cluster.ServerIPs...), r.cluster.AgentIPs...)
 	boots := make(map[string]string, len(ips))
 	for _, ip := range ips {
