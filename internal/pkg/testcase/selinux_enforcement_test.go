@@ -143,6 +143,7 @@ func TestAgentDisabled(t *testing.T) {
 	cases := map[string]bool{
 		"":                        false,
 		"disable-agent: true":     true,
+		"disable-agent: on":       true,
 		"disable-agent: \"true\"": true,
 		"protect-kernel-defaults: true\ndisable-agent: true": true,
 		`protect-kernel-defaults: true\ndisable-agent: yes`:  true,

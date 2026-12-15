@@ -113,6 +113,26 @@ func TestIngressProbeTargets(t *testing.T) {
 	}
 }
 
+func TestIngressProbeIPv6SSHSource(t *testing.T) {
+	ingressKubectl(t, "10.43.1.2", "")
+	probe := ingressProbe{namespace: "test-ingress", name: "test-ingress", host: "foo1.bar.com", expected: "test-ingress"}
+	cluster := &driver.Cluster{ServerIPs: []string{"<none>", "2001:db8::10"}}
+
+	var target string
+	err := probe.check(t.Context(), cluster, func(_ context.Context, _, node string) (string, error) {
+		target = node
+
+		return "test-ingress-pod\n200", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if target != "[2001:db8::10]" {
+		t.Fatalf("expected bracketed IPv6 SSH target, got %q", target)
+	}
+}
+
 func TestIngressProbeFailures(t *testing.T) {
 	cluster := &driver.Cluster{ServerIPs: []string{"192.0.2.10"}}
 	probe := ingressProbe{namespace: "test-ingress", name: "test-ingress", host: "foo1.bar.com", expected: "test-ingress"}
