@@ -1,5 +1,5 @@
 #!/bin/sh
-# Tests the rke2-packaging tag lookup in release_checks.sh with a stubbed curl: sh release_checks_test.sh
+# Run the captain checks with local API fixtures: sh scripts/release_checks_test.sh
 set -u
 
 script="$(cd "$(dirname "$0")" && pwd)/release_checks.sh"
@@ -17,16 +17,27 @@ for url; do :; done
 echo "\$url" >> "$root/curl.log"
 fail() { echo "curl: (22) The requested URL returned error: \$1" >&2; exit 22; }
 case "\$url" in
+  */rancher/rke2/compare/*) [ -e "$root/fail-compare" ] && fail 404 ;;
   */git/matching-refs/tags/*) [ -e "$root/fail-refs" ] && fail 403 ;;
   */releases/tags/*) [ -e "$root/fail-release" ] && fail 502 ;;
 esac
 case "\$url" in
+  */compare/*) cat "$root/compare.json" ;;
+  */system-agent-installer-k3s/tags*)
+    echo '{"results":[{"name":"v1.37.4-rc3-k3s1"},{"name":"v1.37.4-rc3-k3s1-linux-amd64"},{"name":"v1.37.4-rc3-k3s1-linux-arm64"}]}' ;;
+  */k3s-upgrade/tags*) echo '{"results":[{"name":"v1.37.4-rc3-k3s1"}]}' ;;
+  */k3s-io/k3s/releases) echo '[{"tag_name":"v1.37.4-rc3+k3s1"}]' ;;
+  */k3s-io/k3s/releases/tags/*) jq -n '{assets:[range(16)]}' ;;
   */git/matching-refs/tags/*) cat "$root/refs.json" ;;
   */releases/tags/\$(sed 's/+/%2B/g' "$root/good-tag")) echo '{"assets":[$(awk 'BEGIN { for (i = 1; i <= 60; i++) printf "%s%d", (i > 1 ? "," : ""), i }')]}' ;;
   *) echo '{"assets":[1,2,3]}' ;;
 esac
 EOF
-chmod +x "$root/bin/curl"
+cat > "$root/bin/skopeo" <<'EOF'
+#!/bin/sh
+echo '{"Tags":["v1.37.4-rc3-k3s1"]}'
+EOF
+chmod +x "$root/bin/curl" "$root/bin/skopeo"
 # every check below runs against the stub
 PATH="$root/bin:$PATH"
 
@@ -114,6 +125,66 @@ out=$(cd "$root" && sh "$script" -v 'v1.37.1+rke2r1/../x' 2>&1)
 rc=$?
 [ "$rc" = 1 ] && printf '%s' "$out" | grep -q "not a release tag" && [ ! -s "$root/curl.log" ]
 check "a version that is not a release tag is refused before any request" $? "$out"
+
+run_checks() {
+  : > "$root/curl.log"
+  out=$(PRIME_RC_REGISTRY=docker://registry.example.invalid/test \
+    LTS_ARTIFACT_BASE_URL=https://artifacts.example.invalid sh "$script" "$@" 2>&1)
+  rc=$?
+}
+
+# GitHub compares the RC (base) to the release branch (head).
+comparison() {
+  jq -n --arg status "$1" --argjson behind "$2" --arg merge "$3" \
+    '{status:$status, behind_by:$behind, base_commit:{sha:("a"*40)}, merge_base_commit:{sha:($merge*40)}}' \
+    > "$root/compare.json"
+}
+
+k3s=v1.37.4-rc3+k3s1
+rke2=v1.37.4-rc3+rke2r1
+for status in identical ahead; do
+  comparison "$status" 0 a
+  run_checks -v "$k3s"
+  [ "$rc" = 0 ] && grep -Fq '/k3s-io/k3s/compare/v1.37.4-rc3%2Bk3s1...release-1.37?' "$root/curl.log"
+  check "K3s RC passes when the release branch is $status" $? "$out"
+done
+
+for status in diverged behind; do
+  comparison "$status" 1 b
+  run_checks -v "$rke2,$k3s"
+  [ "$rc" = 1 ] && printf '%s' "$out" | grep -Fq "FAIL: $rke2" &&
+    grep -Fq '/rancher/rke2/compare/v1.37.4-rc3%2Brke2r1...release-1.37?' "$root/curl.log" &&
+    grep -Fq '/k3s-io/k3s/compare/' "$root/curl.log" && [ "$(wc -l < "$root/curl.log")" -eq 2 ]
+  check "reject $status RCs before artifact checks and continue to the next tag" $? "$out"
+done
+
+comparison ahead 0 b
+run_checks -v "$k3s"
+[ "$rc" = 1 ] && printf '%s' "$out" | grep -Fq 'release-1.37'
+check "an inconsistent merge base cannot pass" $? "$out"
+
+for body in '{}' '{"status":"ahead"}' '<html>502</html>'; do
+  printf '%s\n' "$body" > "$root/compare.json"
+  run_checks -v "$k3s"
+  [ "$rc" = 1 ] && printf '%s' "$out" | grep -Fq 'release-1.37'
+  check "fail closed on an invalid branch response ($body)" $? "$out"
+done
+
+comparison identical 0 a
+touch "$root/fail-compare"
+run_checks -v "$rke2,$k3s"
+[ "$rc" = 1 ] && printf '%s' "$out" | grep -Fq "FAIL: $rke2: cannot verify" &&
+  printf '%s' "$out" | grep -Fq "PASS: $k3s: RC commit is on k3s-io/k3s/release-1.37"
+check "a successful K3s check cannot hide an earlier RKE2 lookup failure" $? "$out"
+
+run_checks -l v1.32.13-rc1+rke2r3
+[ "$rc" = 1 ] && grep -Fq '/rancher/rke2/compare/v1.32.13-rc1%2Brke2r3...release-1.32?' "$root/curl.log" &&
+  [ "$(wc -l < "$root/curl.log")" -eq 1 ] && printf '%s' "$out" | grep -Fq 'release-1.32'
+check "fail before LTS downloads if GitHub cannot resolve the branch or tag" $? "$out"
+
+run_checks -v v1.37.3+k3s1
+grep -Fq '/k3s-io/k3s/releases' "$root/curl.log" && ! grep -q '/compare/' "$root/curl.log"
+check "GA artifacts do not require a release branch lookup" $? "$out"
 
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

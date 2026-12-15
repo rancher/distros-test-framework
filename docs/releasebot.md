@@ -147,6 +147,8 @@ A message with no tags is rejected. The word `baler` (any case) asks for the Bal
 
 - `release-checks.yaml` gets `k3s_versions` and `rke2_versions` (comma separated; empty inputs
   are omitted). Its `rke2_lts_versions` input is for manual runs; the bot does not set it.
+  The [captain checks](release-checks.md#rc-release-branch) require every RC commit to be
+  reachable from its product's `release-X.Y` branch before Jenkins jobs can start.
   A new-minor `.0` RC has no GA in its minor for the commit comparison, so the bot resolves the
   previous minor's latest GA, shows it in the plan and passes it as `commit_baselines`; when it
   cannot be resolved the plan is refused.

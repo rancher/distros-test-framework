@@ -168,6 +168,39 @@ verify_upgrade_images () {
     rm -rf "${UPG_OUTPUT_FILE}"
 }
 
+verify_rc_branch () (
+    case "$PRODUCT" in
+        rke2) repo=rancher/rke2 ;;
+        k3s) repo=k3s-io/k3s ;;
+    esac
+
+    version=${VERSION#v}
+    branch="release-${version%.*}"
+    tag=$(printf '%s' "$VERSION" | sed 's/+/%2B/g')
+    url="https://api.github.com/repos/$repo/compare/$tag...$branch?per_page=1"
+    debug_log "GET $url"
+
+    # The tag is the base. The release branch can advance after the RC is cut.
+    if ! curl --disable -fsS --connect-timeout 10 --max-time 30 --retry 2 --retry-max-time 60 \
+        -H 'Accept: application/vnd.github+json' "$url" > branch.json ||
+        ! jq -se 'length == 1 and (.[0] |
+            (.status | IN("ahead", "identical", "behind", "diverged")) and
+            (.behind_by | type == "number") and
+            all([.base_commit.sha, .merge_base_commit.sha][]; test("^[0-9a-f]{40}$"))
+        )' branch.json >/dev/null 2>&1; then
+        echo "FAIL: $VERSION: cannot verify $repo/$branch on GitHub ($url)." | tee -a "$FAILURE_FILE"
+        return 1
+    fi
+
+    if ! jq -e '(.status == "ahead" or .status == "identical") and
+        .behind_by == 0 and .base_commit.sha == .merge_base_commit.sha' branch.json >/dev/null; then
+        echo "FAIL: $VERSION: RC commit is not on $repo/$branch ($url)." | tee -a "$FAILURE_FILE"
+        return 1
+    fi
+
+    echo "PASS: $VERSION: RC commit is on $repo/$branch."
+)
+
 verify_releases () {
     RELEASES_FILE="releases"
     printf '\n==== VERIFY RELEASES FOR Product: %s Version Prefix: %s Version Suffix: %s: ====\n' "${PRODUCT}" "${VERSION_PREFIX}" "${VERSION_SUFFIX}"
@@ -625,7 +658,10 @@ run_checks () (
             require_endpoint LTS_ARTIFACT_BASE_URL "${LTS_ARTIFACT_BASE_URL}" https || exit 1
         fi
         case "$VERSION_PREFIX" in
-            *rc*) require_endpoint PRIME_RC_REGISTRY "${PRIME_RC_REGISTRY}" docker || exit 1 ;;
+            *-rc*)
+                require_endpoint PRIME_RC_REGISTRY "${PRIME_RC_REGISTRY}" docker || exit 1
+                verify_rc_branch || continue
+                ;;
         esac
 
         if [ "${LTS}" = "false" ]; then
