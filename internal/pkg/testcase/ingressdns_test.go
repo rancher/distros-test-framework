@@ -43,6 +43,9 @@ case "$*" in
   "get service rke2-traefik -n kube-system "*)
     [ -n "$TRAEFIK_SERVICE" ] || { echo 'service not found' >&2; exit 1; }
     printf '%s' "$TRAEFIK_SERVICE" ;;
+  "get daemonset rke2-traefik -n kube-system "*)
+    [ -n "$TRAEFIK_IMAGE" ] || { echo 'daemonset not found' >&2; exit 1; }
+    printf '%s' "$TRAEFIK_IMAGE" ;;
   "get services -A "*)
     if [ -n "$SERVICE_ERROR" ]; then
       echo "$SERVICE_ERROR" >&2
@@ -63,6 +66,7 @@ esac
 	t.Setenv("INGRESS_HOSTNAME", "")
 	t.Setenv("INGRESS_ERROR", "")
 	t.Setenv("TRAEFIK_SERVICE", "")
+	t.Setenv("TRAEFIK_IMAGE", "docker.io/rancher/hardened-traefik:v3.7.20-build20261125")
 	t.Setenv("SERVICE_IPS", services)
 	t.Setenv("SERVICE_ERROR", "")
 	t.Setenv("PENDING_MARKER", "")
@@ -162,10 +166,10 @@ func TestIngressProbeTraefikService(t *testing.T) {
 		class, published, service string
 		targets                   []string
 	}{
-		{"empty status", single, "", "", "ClusterIP 10.43.0.5", []string{"10.43.0.5:80"}},
-		{"published IP wins", single, "traefik", "192.0.2.12", "ClusterIP 10.43.0.5", []string{"192.0.2.12:80"}},
+		{"empty status", single, "", "", "ClusterIP |10.43.0.5", []string{"10.43.0.5:80"}},
+		{"published IP wins", single, "traefik", "192.0.2.12", "ClusterIP |10.43.0.5", []string{"192.0.2.12:80"}},
 		{
-			"dual stack", dualStackTestProbe(), "rke2-traefik", "", "ClusterIP 10.43.0.5 fd00::5",
+			"dual stack", dualStackTestProbe(), "rke2-traefik", "", "ClusterIP |10.43.0.5 fd00::5",
 			[]string{"10.43.0.5:80", "[fd00::5]:80"},
 		},
 	} {
@@ -204,15 +208,20 @@ func TestIngressProbeTraefikServiceFailures(t *testing.T) {
 		{"hostname only", "rke2", "INGRESS_HOSTNAME", `{"hostname":"example.org"}`, "", "no published IP"},
 		{"missing ingress", "rke2", "INGRESS_ERROR", "ingress not found", "", "ingress not found"},
 		{"missing service", "rke2", "TRAEFIK_SERVICE", "", "", "service not found"},
-		{"headless", "rke2", "TRAEFIK_SERVICE", "ClusterIP None", "", "no usable ClusterIP"},
+		{"missing controller", "rke2", "TRAEFIK_IMAGE", "", "", "daemonset not found"},
+		{"unknown version", "rke2", "TRAEFIK_IMAGE", "traefik:latest", "", "no published IP"},
+		{"new controller", "rke2", "TRAEFIK_IMAGE", "rancher/hardened-traefik:v3.8.1-build20261209", "", "no published IP"},
+		{"future controller", "rke2", "TRAEFIK_IMAGE", "traefik:v3.10.0", "", "no published IP"},
+		{"headless", "rke2", "TRAEFIK_SERVICE", "ClusterIP |None", "", "no usable ClusterIP"},
 		{"empty", "rke2", "TRAEFIK_SERVICE", "ClusterIP", "", "no usable ClusterIP"},
-		{"load balancer", "rke2", "TRAEFIK_SERVICE", "LoadBalancer 10.43.0.5", "", "no usable ClusterIP"},
+		{"load balancer", "rke2", "TRAEFIK_SERVICE", "LoadBalancer |10.43.0.5", "", "no usable ClusterIP"},
+		{"external IP", "rke2", "TRAEFIK_SERVICE", "ClusterIP 192.0.2.30|10.43.0.5", "", "no usable ClusterIP"},
 		{"unavailable", "rke2", "", "", "test-ingress\n503", "HTTP 503"},
 		{"wrong backend", "rke2", "", "", "other-pod\n200", "HTTP 200 without"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ingressKubectl(t, "", "")
-			t.Setenv("TRAEFIK_SERVICE", "ClusterIP 10.43.0.5")
+			t.Setenv("TRAEFIK_SERVICE", "ClusterIP |10.43.0.5")
 			if tc.key != "" {
 				t.Setenv(tc.key, tc.value)
 			}
@@ -326,35 +335,92 @@ func TestIngressProbeRetriesUntilAllAddressesSucceed(t *testing.T) {
 	}
 }
 
-func TestIngressProbeDeadlines(t *testing.T) {
+func TestIngressProbeWaitsForPublishedIP(t *testing.T) {
 	ingressKubectl(t, "10.43.1.2", "")
-	cluster := &driver.Cluster{ServerIPs: []string{"192.0.2.10"}}
+	t.Setenv("PENDING_MARKER", filepath.Join(t.TempDir(), "seen"))
+	t.Setenv("TRAEFIK_SERVICE", "ClusterIP |10.43.0.5")
+	t.Setenv("TRAEFIK_IMAGE", "docker.io/rancher/hardened-traefik:v3.8.1-build20261209")
+	cluster := &driver.Cluster{ServerIPs: []string{"192.0.2.10"}, Config: driver.Config{Product: "rke2"}}
 	probe := ingressProbe{namespace: "test-ingress", name: "test-ingress", host: "foo1.bar.com", expected: "test-ingress"}
 
 	synctest.Test(t, func(t *testing.T) {
-		var failure string
-		g := gomega.NewGomega(func(message string, _ ...int) { failure = message })
 		start := time.Now()
-		calls := 0
-		probe.verify(g, cluster, func(ctx context.Context, _, _ string) (string, error) {
-			calls++
-			if calls > 4 {
-				t.Fatal("continued probing after the overall deadline")
+		probe.verify(gomega.NewWithT(t), cluster, func(_ context.Context, cmd, _ string) (string, error) {
+			if !strings.Contains(cmd, "10.43.1.2:80") || time.Since(start) != 5*time.Second {
+				t.Errorf("probe ran before status was published: %s", cmd)
 			}
 
-			<-ctx.Done()
-			if calls == 1 && time.Since(start) != 30*time.Second {
-				t.Fatalf("first attempt canceled after %s", time.Since(start))
-			}
-
-			return "", ctx.Err()
+			return "test-ingress\n200", nil
 		})
-
-		if elapsed := time.Since(start); elapsed != 120*time.Second || calls != 4 ||
-			!strings.Contains(failure, "context deadline exceeded") {
-			t.Fatalf("expected timeout at 120s, got %d attempts in %s with %q", calls, elapsed, failure)
-		}
 	})
+}
+
+func TestTraefikFallbackVersions(t *testing.T) {
+	for image, want := range map[string]bool{
+		"registry.example.org:5000/rancher/hardened-traefik:v3.6.16-build20260506": true,
+		"hardened-traefik:v3.7.20-build20261125":                                   true,
+		"traefik:v3.8.0":                                                           true,
+		"traefik:v3.8.1":                                                           false,
+		"hardened-traefik:v3.8.1-build20261209":                                    false,
+		"traefik:v3.10.0":                                                          false,
+		"traefik:v4.0.0":                                                           false,
+		"registry.example.org:5000/hardened-traefik@sha256:abcd":                   false,
+		"nginx:v3.7.20":                                                            false,
+	} {
+		if got := needsTraefikFallback(image); got != want {
+			t.Errorf("needsTraefikFallback(%q) = %t, want %t", image, got, want)
+		}
+	}
+}
+
+func TestIngressProbeBastionParseError(t *testing.T) {
+	cluster := &driver.Cluster{}
+	cluster.Bastion.PublicIPv4Addr = "bad-ip"
+	_, err := ingressSource(cluster, true)
+	if errors.Unwrap(err) == nil || !strings.Contains(err.Error(), "BASTION_IP") {
+		t.Fatalf("need the parse error and the field name, got %v", err)
+	}
+}
+
+func TestIngressProbeDeadlines(t *testing.T) {
+	ingressKubectl(t, "10.43.1.2", "")
+	cluster := &driver.Cluster{ServerIPs: []string{"192.0.2.10"}}
+	cluster.Bastion.PublicIPv4Addr = "192.0.2.11"
+	for _, tc := range []struct {
+		dual    bool
+		timeout time.Duration
+		calls   int
+	}{
+		{false, 420 * time.Second, 12},
+		{true, 120 * time.Second, 4},
+	} {
+		probe := dualStackTestProbe()
+		probe.dualStack = tc.dual
+		synctest.Test(t, func(t *testing.T) {
+			var failure string
+			g := gomega.NewGomega(func(message string, _ ...int) { failure = message })
+			start := time.Now()
+			calls := 0
+			probe.verify(g, cluster, func(ctx context.Context, _, _ string) (string, error) {
+				calls++
+				if calls > tc.calls {
+					t.Fatal("continued probing after the overall deadline")
+				}
+
+				<-ctx.Done()
+				if calls == 1 && time.Since(start) != 30*time.Second {
+					t.Fatalf("first attempt canceled after %s", time.Since(start))
+				}
+
+				return "", ctx.Err()
+			})
+
+			if elapsed := time.Since(start); elapsed != tc.timeout || calls != tc.calls ||
+				!strings.Contains(failure, "context deadline exceeded") {
+				t.Fatalf("expected timeout at %s, got %d attempts in %s with %q", tc.timeout, calls, elapsed, failure)
+			}
+		})
+	}
 }
 
 func TestIngressProbeAgentlessServer(t *testing.T) {
