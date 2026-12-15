@@ -149,7 +149,7 @@ func traefikServiceTargets(ctx context.Context) (ingressTargets, error) {
 		return ingressTargets{}, fmt.Errorf("get service kube-system/rke2-traefik: %w", svcErr)
 	}
 
-	// Older controllers still publish externalIPs when present.
+	// Traefik versions before 3.8.1 publish externalIPs, so wait for them in Ingress status.
 	service, addresses, _ := strings.Cut(out, "|")
 	ips := strings.Fields(addresses)
 	if strings.TrimSpace(service) != "ClusterIP" || len(ips) == 0 || ips[0] == "None" {
