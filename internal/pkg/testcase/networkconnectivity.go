@@ -13,6 +13,8 @@ import (
 	. "github.com/onsi/gomega"
 )
 
+const windowsAppRollout = 5 * time.Minute
+
 // TestInternodeConnectivityMixedOS validates communication between linux and windows nodes.
 func TestInternodeConnectivityMixedOS(cluster *driver.Cluster, applyWorkload, deleteWorkload bool) {
 	var workloadErr error
@@ -27,10 +29,11 @@ func TestInternodeConnectivityMixedOS(cluster *driver.Cluster, applyWorkload, de
 	err := assert.ValidateOnHost(checkPodsRunning+resources.KubeConfigFile, statusRunning)
 	Expect(err).NotTo(HaveOccurred())
 
-	checkPodsRunning = "kubectl get pods -n default -l app=windows-app" +
-		" --field-selector=status.phase=Running  --kubeconfig="
-	err = assert.ValidateOnHost(checkPodsRunning+resources.KubeConfigFile, statusRunning)
-	Expect(err).NotTo(HaveOccurred())
+	// Windows pods take about two minutes to start (sandbox and image pull), past the 120s assert budget.
+	rolloutCmd := "kubectl rollout status deployment/windows-app-deployment -n default" +
+		" --timeout=" + windowsAppRollout.String() + " --kubeconfig=" + resources.KubeConfigFile
+	rolloutOut, rolloutErr := resources.RunCommandHostWithTimeout(windowsAppRollout+time.Minute, rolloutCmd)
+	Expect(rolloutErr).NotTo(HaveOccurred(), "windows-app-deployment rollout: %s", rolloutOut)
 
 	assert.ValidatePodIPByLabel(cluster, []string{"app=client", "app=windows-app"}, []string{"10.42", "10.42"})
 
