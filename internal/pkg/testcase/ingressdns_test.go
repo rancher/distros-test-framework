@@ -24,11 +24,25 @@ func ingressKubectl(t *testing.T, ips, services string) {
 	const script = `#!/bin/sh
 case "$*" in
   "get ingress test-ingress -n test-ingress "*|"get ingress dualstack-ingress -n default "*)
+    if [ -n "$INGRESS_ERROR" ]; then
+      echo "$INGRESS_ERROR" >&2
+      exit 1
+    fi
     if [ -n "$PENDING_MARKER" ] && [ ! -e "$PENDING_MARKER" ]; then
       : > "$PENDING_MARKER"
-      exit 0
+      INGRESS_IPS=""
     fi
-    printf '%s' "$INGRESS_IPS" ;;
+    printf '{"metadata":{"name":"%s","namespace":"%s"},"spec":{%s},' "$3" "$5" "$INGRESS_SPEC"
+    printf '"status":{"loadBalancer":{"ingress":[%s' "$INGRESS_HOSTNAME"
+    separator=""
+    for ip in $INGRESS_IPS; do
+      printf '%s{"ip":"%s"}' "$separator" "$ip"
+      separator=","
+    done
+    printf ']}}}' ;;
+  "get service rke2-traefik -n kube-system "*)
+    [ -n "$TRAEFIK_SERVICE" ] || { echo 'service not found' >&2; exit 1; }
+    printf '%s' "$TRAEFIK_SERVICE" ;;
   "get services -A "*)
     if [ -n "$SERVICE_ERROR" ]; then
       echo "$SERVICE_ERROR" >&2
@@ -45,6 +59,10 @@ esac
 
 	t.Setenv("PATH", dir)
 	t.Setenv("INGRESS_IPS", ips)
+	t.Setenv("INGRESS_SPEC", "")
+	t.Setenv("INGRESS_HOSTNAME", "")
+	t.Setenv("INGRESS_ERROR", "")
+	t.Setenv("TRAEFIK_SERVICE", "")
 	t.Setenv("SERVICE_IPS", services)
 	t.Setenv("SERVICE_ERROR", "")
 	t.Setenv("PENDING_MARKER", "")
@@ -130,6 +148,87 @@ func TestIngressProbeIPv6SSHSource(t *testing.T) {
 
 	if target != "[2001:db8::10]" {
 		t.Fatalf("expected bracketed IPv6 SSH target, got %q", target)
+	}
+}
+
+func TestIngressProbeTraefikService(t *testing.T) {
+	const server = "192.0.2.10"
+	cluster := &driver.Cluster{ServerIPs: []string{server}, Config: driver.Config{Product: "rke2"}}
+	single := ingressProbe{namespace: "test-ingress", name: "test-ingress", host: "foo1.bar.com", expected: "test-ingress"}
+
+	for _, tc := range []struct {
+		name                      string
+		probe                     ingressProbe
+		class, published, service string
+		targets                   []string
+	}{
+		{"empty status", single, "", "", "ClusterIP 10.43.0.5", []string{"10.43.0.5:80"}},
+		{"published IP wins", single, "traefik", "192.0.2.12", "ClusterIP 10.43.0.5", []string{"192.0.2.12:80"}},
+		{
+			"dual stack", dualStackTestProbe(), "rke2-traefik", "", "ClusterIP 10.43.0.5 fd00::5",
+			[]string{"10.43.0.5:80", "[fd00::5]:80"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ingressKubectl(t, tc.published, "")
+			if tc.class != "" {
+				t.Setenv("INGRESS_SPEC", `"ingressClassName":"`+tc.class+`"`)
+			}
+			t.Setenv("TRAEFIK_SERVICE", tc.service)
+
+			calls := 0
+			err := tc.probe.check(t.Context(), cluster, func(_ context.Context, cmd, source string) (string, error) {
+				if source != server || calls >= len(tc.targets) ||
+					!strings.Contains(cmd, "http://"+tc.targets[calls]+"/name.html") {
+					t.Fatalf("unexpected probe from %s: %s", source, cmd)
+				}
+
+				calls++
+
+				return tc.probe.expected + "-pod\n200", nil
+			})
+			if err != nil || calls != len(tc.targets) {
+				t.Fatalf("got %d probes, want %d, error: %v", calls, len(tc.targets), err)
+			}
+		})
+	}
+}
+
+func TestIngressProbeTraefikServiceFailures(t *testing.T) {
+	probe := ingressProbe{namespace: "test-ingress", name: "test-ingress", host: "foo1.bar.com", expected: "test-ingress"}
+	for _, tc := range []struct {
+		name, product, key, value, response, want string
+	}{
+		{"other product", "k3s", "", "", "", "no published IP"},
+		{"other controller", "rke2", "INGRESS_SPEC", `"ingressClassName":"nginx"`, "", "no published IP"},
+		{"hostname only", "rke2", "INGRESS_HOSTNAME", `{"hostname":"example.org"}`, "", "no published IP"},
+		{"missing ingress", "rke2", "INGRESS_ERROR", "ingress not found", "", "ingress not found"},
+		{"missing service", "rke2", "TRAEFIK_SERVICE", "", "", "service not found"},
+		{"headless", "rke2", "TRAEFIK_SERVICE", "ClusterIP None", "", "no usable ClusterIP"},
+		{"empty", "rke2", "TRAEFIK_SERVICE", "ClusterIP", "", "no usable ClusterIP"},
+		{"load balancer", "rke2", "TRAEFIK_SERVICE", "LoadBalancer 10.43.0.5", "", "no usable ClusterIP"},
+		{"unavailable", "rke2", "", "", "test-ingress\n503", "HTTP 503"},
+		{"wrong backend", "rke2", "", "", "other-pod\n200", "HTTP 200 without"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ingressKubectl(t, "", "")
+			t.Setenv("TRAEFIK_SERVICE", "ClusterIP 10.43.0.5")
+			if tc.key != "" {
+				t.Setenv(tc.key, tc.value)
+			}
+
+			cluster := &driver.Cluster{ServerIPs: []string{"192.0.2.10"}, Config: driver.Config{Product: tc.product}}
+			err := probe.check(t.Context(), cluster, func(context.Context, string, string) (string, error) {
+				if tc.response == "" {
+					t.Fatal("unexpected SSH probe")
+				}
+
+				return tc.response, nil
+			})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want error containing %q", err, tc.want)
+			}
+		})
 	}
 }
 

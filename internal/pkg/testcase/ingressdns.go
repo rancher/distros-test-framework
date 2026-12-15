@@ -70,19 +70,62 @@ func (p *ingressProbe) verify(g Gomega, cluster *driver.Cluster, run ingressRunn
 	}).WithPolling(5*time.Second).Should(Succeed(), "verify ingress %s/%s", p.namespace, p.name)
 }
 
+func (p *ingressProbe) targets(ctx context.Context, product string) (ips []string, viaTraefik bool, err error) {
+	ingress, err := resources.FetchIngress(ctx, p.namespace, p.name)
+	if err != nil {
+		return nil, false, err
+	}
+
+	published := ingress.Status.LoadBalancer.Ingress
+	for _, address := range published {
+		if address.IP != "" {
+			ips = append(ips, address.IP)
+		}
+	}
+
+	if len(ips) > 0 {
+		return ips, false, nil
+	}
+
+	// RKE2's Traefik 3.7 can serve the route without publishing its ClusterIP.
+	class := ingress.Annotations["kubernetes.io/ingress.class"]
+	if ingress.Spec.IngressClassName != nil {
+		class = *ingress.Spec.IngressClassName
+	}
+
+	if product != "rke2" || len(published) != 0 || (class != "" && class != "traefik" && class != "rke2-traefik") {
+		return nil, false, fmt.Errorf("ingress %s/%s has no published IP", p.namespace, p.name)
+	}
+
+	out, err := resources.RunHostArgsQuietContext(ctx, "kubectl", "get", "service", "rke2-traefik", "-n", "kube-system",
+		"--kubeconfig", resources.KubeConfigFile, "-o", `jsonpath={.spec.type}{" "}{.spec.clusterIPs[*]}`)
+	if err != nil {
+		return nil, false, fmt.Errorf("ingress %s/%s has no published IP, get kube-system/rke2-traefik: %w",
+			p.namespace, p.name, err)
+	}
+
+	fields := strings.Fields(out)
+	if len(fields) < 2 || fields[0] != "ClusterIP" || fields[1] == "None" {
+		return nil, false, errors.New("service kube-system/rke2-traefik has no usable ClusterIP")
+	}
+
+	return fields[1:], true, nil
+}
+
 func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster, run ingressRunner) error {
 	if cluster == nil {
 		return errors.New("cannot probe ingress without an initialized cluster")
 	}
 
-	ips, err := resources.FetchIngressIPs(ctx, p.namespace, p.name)
+	ips, viaTraefik, err := p.targets(ctx, cluster.Config.Product)
 	if err != nil {
 		return err
 	}
 
 	// The dual-stack bastion can reach external addresses but has no route to ClusterIPs.
 	var serviceIPs []string
-	if p.dualStack {
+	checkExternal := p.dualStack && !viaTraefik
+	if checkExternal {
 		out, svcErr := resources.RunHostArgsQuietContext(ctx, "kubectl", "get", "services", "-A",
 			"--kubeconfig", resources.KubeConfigFile, "-o", "jsonpath={.items[*].spec.clusterIPs[*]}")
 		if svcErr != nil {
@@ -93,7 +136,7 @@ func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster, run i
 	}
 
 	for _, ip := range ips {
-		fromBastion := p.dualStack && !slices.Contains(serviceIPs, ip)
+		fromBastion := checkExternal && !slices.Contains(serviceIPs, ip)
 		source, sourceErr := ingressSource(cluster, fromBastion)
 		if sourceErr != nil {
 			return sourceErr
@@ -114,8 +157,13 @@ func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster, run i
 		}
 	}
 
-	resources.LogLevel("info", "Ingress %s/%s at %s returned HTTP 200 with %q",
-		p.namespace, p.name, strings.Join(ips, ", "), p.expected)
+	via := ""
+	if viaTraefik {
+		via = " via kube-system/rke2-traefik"
+	}
+
+	resources.LogLevel("info", "Ingress %s/%s%s at %s returned HTTP 200 with %q",
+		p.namespace, p.name, via, strings.Join(ips, ", "), p.expected)
 
 	return nil
 }
