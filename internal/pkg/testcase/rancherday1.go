@@ -355,34 +355,7 @@ func (r *RancherDay1) CollectDebug(spec, failure string) {
 	save("spec.txt", spec+"\n\n"+failure+"\n", nil)
 	rancherLogs, err := rancherKubectl("logs", "-n", "cattle-system", "-l", "app=rancher", "--tail=500", "--prefix")
 	save("rancher.log", rancherLogs, err)
-	for name, args := range map[string][]string{
-		"provisioning-clusters.yaml": {"get", "clusters.provisioning.cattle.io", "-n", rancher.FleetNamespace, "-o", "yaml"},
-		"management-clusters.yaml":   {"get", "clusters.management.cattle.io", "-o", "yaml"},
-		"rkecontrolplanes.yaml":      {"get", "rkecontrolplanes.rke.cattle.io", "-n", rancher.FleetNamespace, "-o", "yaml"},
-		"machines.txt":               {"get", "machines.cluster.x-k8s.io", "-n", rancher.FleetNamespace, "-o", "wide"},
-		"etcdsnapshots.txt":          {"get", "etcdsnapshots.rke.cattle.io", "-n", rancher.FleetNamespace},
-		"events.txt":                 {"get", "events", "-n", rancher.FleetNamespace, "--sort-by=.lastTimestamp"},
-		"cattle-system-pods.txt":     {"get", "pods", "-n", "cattle-system", "-o", "wide"},
-		"machines.yaml":              {"get", "machines.cluster.x-k8s.io", "-n", rancher.FleetNamespace, "-o", "yaml"},
-		"local-nodes.txt":            {"get", "nodes", "-o", "wide"},
-		// Node-driver machines: the EC2 driver's view and its provisioning job pods.
-		"amazonec2machines.yaml": {
-			"get", "amazonec2machines.rke-machine.cattle.io", "-n", rancher.FleetNamespace, "-o", "yaml",
-		},
-		"fleet-default-pods.txt": {"get", "pods", "-n", rancher.FleetNamespace, "-o", "wide"},
-		"local-pods.txt":         {"get", "pods", "-A", "-o", "wide"},
-		"apps.txt": {
-			"get", "apps.catalog.cattle.io", "-A", "-o",
-			"custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,STATE:.status.summary.state," +
-				"VERSION:.spec.chart.metadata.version",
-		},
-		"rancher-webhook.log": {"logs", "-n", "cattle-system", "-l", "app=rancher-webhook", "--tail=300", "--prefix"},
-		"settings.txt": {
-			"get", "settings.management.cattle.io", "server-url", "server-version", "rke-metadata-config",
-			"k3s-default-version", "rke2-default-version", "imported-cluster-version-management",
-			"-o", "custom-columns=NAME:.metadata.name,VALUE:.value",
-		},
-	} {
+	for name, args := range rancherDebugObjects {
 		out, kerr := rancherKubectl(args...)
 		save(name, out, kerr)
 	}
@@ -393,6 +366,38 @@ func (r *RancherDay1) CollectDebug(spec, failure string) {
 	lines := strings.Split(strings.TrimSpace(rancherLogs), "\n")
 	resources.LogLevel("info", "Debug data for %q saved to %s; last rancher log lines:\n%s",
 		spec, dir, strings.Join(lines[max(0, len(lines)-40):], "\n"))
+}
+
+// rancherDebugObjects are the Rancher host cluster objects and logs CollectDebug saves, by file name.
+var rancherDebugObjects = map[string][]string{
+	"provisioning-clusters.yaml": {"get", "clusters.provisioning.cattle.io", "-n", rancher.FleetNamespace, "-o", "yaml"},
+	"management-clusters.yaml":   {"get", "clusters.management.cattle.io", "-o", "yaml"},
+	"rkecontrolplanes.yaml":      {"get", "rkecontrolplanes.rke.cattle.io", "-n", rancher.FleetNamespace, "-o", "yaml"},
+	"machines.txt":               {"get", "machines.cluster.x-k8s.io", "-n", rancher.FleetNamespace, "-o", "wide"},
+	"etcdsnapshots.txt":          {"get", "etcdsnapshots.rke.cattle.io", "-n", rancher.FleetNamespace},
+	"events.txt":                 {"get", "events", "-n", rancher.FleetNamespace, "--sort-by=.lastTimestamp"},
+	"cattle-system-pods.txt":     {"get", "pods", "-n", "cattle-system", "-o", "wide"},
+	"machines.yaml":              {"get", "machines.cluster.x-k8s.io", "-n", rancher.FleetNamespace, "-o", "yaml"},
+	"local-nodes.txt":            {"get", "nodes", "-o", "wide"},
+	// The system charts' repo: a failed download shows in its conditions, not in Rancher's log tail.
+	"clusterrepos.yaml": {"get", "clusterrepos.catalog.cattle.io", "-o", "yaml"},
+	// Node-driver machines: the EC2 driver's view and its provisioning job pods.
+	"amazonec2machines.yaml": {
+		"get", "amazonec2machines.rke-machine.cattle.io", "-n", rancher.FleetNamespace, "-o", "yaml",
+	},
+	"fleet-default-pods.txt": {"get", "pods", "-n", rancher.FleetNamespace, "-o", "wide"},
+	"local-pods.txt":         {"get", "pods", "-A", "-o", "wide"},
+	"apps.txt": {
+		"get", "apps.catalog.cattle.io", "-A", "-o",
+		"custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,STATE:.status.summary.state," +
+			"VERSION:.spec.chart.metadata.version",
+	},
+	"rancher-webhook.log": {"logs", "-n", "cattle-system", "-l", "app=rancher-webhook", "--tail=300", "--prefix"},
+	"settings.txt": {
+		"get", "settings.management.cattle.io", "server-url", "server-version", "rke-metadata-config",
+		"k3s-default-version", "rke2-default-version", "imported-cluster-version-management",
+		"-o", "custom-columns=NAME:.metadata.name,VALUE:.value",
+	},
 }
 
 func (r *RancherDay1) saveNodeDebug(save func(name, out string, err error)) {
@@ -1076,11 +1081,50 @@ func kubectlLine(args ...string) string {
 
 // waitRancherWebhook waits for rancher-webhook, which Rancher installs shortly after its own pods
 // are ready; until it serves, the fail-closed webhook rejects every cluster create and patch.
-func waitRancherWebhook() { waitDeployment("rancher-webhook", "10m") }
+func waitRancherWebhook() {
+	var unindexed, lastRefresh time.Time
+	waitDeployment("rancher-webhook", "10m", func() {
+		index, err := rancherKubectl("get", "clusterrepos.catalog.cattle.io", rancherChartsRepo,
+			"-o", "jsonpath={.status.indexConfigMapName}")
+		now := time.Now()
+		if chartRepoRefreshDue(heldFor(&unindexed, err == nil && index == "", now), lastRefresh, now) {
+			refreshChartRepo(now)
+			lastRefresh = now
+		}
+	})
+}
 
-// waitDeployment waits until a cattle-system deployment has rolled out with every replica ready.
-func waitDeployment(name, timeout string) {
+// rancherChartsRepo holds Rancher's system charts (webhook, fleet, turtles); nothing installs without its index.
+const rancherChartsRepo = "rancher-charts"
+
+// chartRepoStall: a failed first download leaves the repo unindexed, and Rancher retries it only after an
+// hour (archive 27), so the wait refreshes it like the UI's Refresh, at most once per stall.
+const chartRepoStall = 3 * time.Minute
+
+func chartRepoRefreshDue(unindexedFor time.Duration, lastRefresh, now time.Time) bool {
+	return unindexedFor >= chartRepoStall && now.Sub(lastRefresh) >= chartRepoStall
+}
+
+func refreshChartRepo(now time.Time) {
+	conditions, _ := rancherKubectl("get", "clusterrepos.catalog.cattle.io", rancherChartsRepo,
+		"-o", "jsonpath={.status.conditions}")
+	resources.LogLevel("warn", "ClusterRepo %s has no chart index after %s, so rancher-webhook can't install; "+
+		"refreshing it. Conditions: %s", rancherChartsRepo, chartRepoStall, conditions)
+	args := []string{
+		"patch", "clusterrepos.catalog.cattle.io", rancherChartsRepo, "--type=merge",
+		"-p", fmt.Sprintf(`{"spec":{"forceUpdate":%q}}`, now.UTC().Format(time.RFC3339)),
+	}
+	out, err := rancherKubectl(args...)
+	logCommand("Refresh ClusterRepo "+rancherChartsRepo, kubectlLine(args...), out, err)
+}
+
+// waitDeployment waits until a cattle-system deployment has rolled out with every replica ready;
+// whileWaiting runs at each poll before the check.
+func waitDeployment(name, timeout string, whileWaiting ...func()) {
 	Eventually(func(g Gomega) {
+		for _, f := range whileWaiting {
+			f()
+		}
 		out, err := rancherKubectl("get", "deployment", "-n", "cattle-system", name,
 			"-o", "jsonpath={.status.observedGeneration}/{.metadata.generation} {.status.updatedReplicas}/"+
 				"{.status.readyReplicas}/{.spec.replicas}")

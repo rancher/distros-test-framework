@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -244,6 +245,27 @@ func TestStuckReleases(t *testing.T) {
 }
 
 // The pre-reboot wait needs the charts idle for a whole period: a chart upgrade in between restarts the clock.
+// An unindexed rancher-charts repo is refreshed after chartRepoStall, then at most once per stall (archive 27).
+func TestChartRepoRefreshDue(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 22, 50, 0, 0, time.UTC)
+	var unindexed, lastRefresh time.Time
+	var refreshed []time.Duration
+	for at := time.Duration(0); at <= 10*time.Minute; at += 10 * time.Second {
+		now := t0.Add(at)
+		// The repo gets an index at 8m, after the second refresh.
+		if chartRepoRefreshDue(heldFor(&unindexed, at < 8*time.Minute, now), lastRefresh, now) {
+			refreshed, lastRefresh = append(refreshed, at), now
+		}
+	}
+	want := []time.Duration{3 * time.Minute, 6 * time.Minute}
+	if !slices.Equal(refreshed, want) {
+		t.Fatalf("refreshed at %v, want %v", refreshed, want)
+	}
+	if chartRepoRefreshDue(-1, time.Time{}, t0) {
+		t.Fatal("an indexed or unreadable repo must not be refreshed")
+	}
+}
+
 func TestHeldFor(t *testing.T) {
 	var since time.Time
 	t0 := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
