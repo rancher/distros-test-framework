@@ -56,6 +56,8 @@ type RancherDay1Config struct {
 	ImportOptionalFiles                  []rancher.OptionalFile // fetched on standalone servers before rke2 starts
 	// ForcePasswordChange makes Rancher ask for a new admin password at the next UI login after the run.
 	ForcePasswordChange bool
+	// ProvisionType is ProvisionTypeCustom or ProvisionTypeNodeDriver; RunID tags the node-driver instances.
+	ProvisionType, RunID string
 }
 
 // RancherDay1 carries state between the ordered Rancher day-1 specs.
@@ -75,6 +77,9 @@ type RancherDay1 struct {
 	targets   []*day1Target
 	nodeIPs   map[string]string // node name -> public IP, for debug collection
 	debugRuns int
+
+	machineConfig rancher.EC2MachineConfig // node-driver machine settings, from TFVARS
+	kubeconfigDir string                   // node-driver clusters' kubeconfigs, removed at cleanup
 
 	// The first spec of each step starts it for every version; later versions' specs only wait.
 	provisionOnce, snapshotOnce, restoreOnce, importOnce, upgradeOnce sync.Once
@@ -360,7 +365,12 @@ func (r *RancherDay1) CollectDebug(spec, failure string) {
 		"cattle-system-pods.txt":     {"get", "pods", "-n", "cattle-system", "-o", "wide"},
 		"machines.yaml":              {"get", "machines.cluster.x-k8s.io", "-n", rancher.FleetNamespace, "-o", "yaml"},
 		"local-nodes.txt":            {"get", "nodes", "-o", "wide"},
-		"local-pods.txt":             {"get", "pods", "-A", "-o", "wide"},
+		// Node-driver machines: the EC2 driver's view and its provisioning job pods.
+		"amazonec2machines.yaml": {
+			"get", "amazonec2machines.rke-machine.cattle.io", "-n", rancher.FleetNamespace, "-o", "yaml",
+		},
+		"fleet-default-pods.txt": {"get", "pods", "-n", rancher.FleetNamespace, "-o", "wide"},
+		"local-pods.txt":         {"get", "pods", "-A", "-o", "wide"},
 		"apps.txt": {
 			"get", "apps.catalog.cattle.io", "-A", "-o",
 			"custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,STATE:.status.summary.state," +
@@ -401,30 +411,28 @@ func (r *RancherDay1) saveNodeDebug(save func(name, out string, err error)) {
 		}
 	}
 
-	kubectl := downstreamKubectl(r.Product)
-	downstream := map[string]string{
-		"cluster-agent.log": kubectl + " logs -n cattle-system -l app=cattle-cluster-agent --tail=300",
-		"nodes.txt":         kubectl + " get nodes -o wide",
-		"pods.txt":          kubectl + " get pods -A -o wide",
+	downstream := map[string][]string{
+		"cluster-agent.log": {"logs", "-n", "cattle-system", "-l", "app=cattle-cluster-agent", "--tail=300"},
+		"nodes.txt":         {"get", "nodes", "-o", "wide"},
+		"pods.txt":          {"get", "pods", "-A", "-o", "wide"},
 		// Rancher upgrades imported clusters with system-upgrade-controller plans.
-		"upgrade-plans.yaml": kubectl + " get plans.upgrade.cattle.io -A -o yaml",
-		"upgrade-jobs.txt":   kubectl + " get jobs -n cattle-system -o wide",
-		"upgrade-pods.txt":   kubectl + " describe pods -n cattle-system -l upgrade.cattle.io/plan",
-		"suc.log":            kubectl + " logs -n cattle-system deploy/system-upgrade-controller --tail=300",
+		"upgrade-plans.yaml": {"get", "plans.upgrade.cattle.io", "-A", "-o", "yaml"},
+		"upgrade-jobs.txt":   {"get", "jobs", "-n", "cattle-system", "-o", "wide"},
+		"upgrade-pods.txt":   {"describe", "pods", "-n", "cattle-system", "-l", "upgrade.cattle.io/plan"},
+		"suc.log":            {"logs", "-n", "cattle-system", "deploy/system-upgrade-controller", "--tail=300"},
 		// The downstream rancher-webhook fails closed; its scheduling events explain a stuck restore.
-		"webhook-pods.txt": kubectl + " describe pods -n cattle-system -l app=rancher-webhook",
+		"webhook-pods.txt": {"describe", "pods", "-n", "cattle-system", "-l", "app=rancher-webhook"},
 	}
-	clusters := map[string]string{}
+	clusters := map[string]*kube{}
 	for _, t := range r.targets {
-		clusters[debugLabel(t.custom)], clusters[debugLabel(t.imported)] =
-			t.customKubectlIP, t.importKubectlIP
+		clusters[debugLabel(t.custom)], clusters[debugLabel(t.imported)] = t.customKube, t.importKube
 	}
-	for label, ip := range clusters {
-		if ip == "" {
+	for label, k := range clusters {
+		if k == nil {
 			continue
 		}
-		for file, cmd := range downstream {
-			out, err := onNode(ip, cmd, time.Minute)
+		for file, args := range downstream {
+			out, err := k.kubectl(time.Minute, args...)
 			save(label+"-"+file, out, err)
 		}
 	}
@@ -468,6 +476,7 @@ func (r *RancherDay1) Cleanup(destroy bool) {
 		}
 	}
 
+	r.trackTaggedInstances()
 	ids := aws.TrackedInstanceIDs()
 	if !destroy {
 		if r.ForcePasswordChange && r.adminUser != "" {
@@ -481,6 +490,9 @@ func (r *RancherDay1) Cleanup(destroy bool) {
 		}
 
 		return
+	}
+	if r.ProvisionType == ProvisionTypeNodeDriver {
+		ids = r.cleanupNodeDriver()
 	}
 	if len(ids) == 0 {
 		return
@@ -634,6 +646,13 @@ func recordScreenshot(path string) {
 func createRancherCluster(name, version, cni string) string {
 	manifest, err := rancher.ClusterManifest(name, version, cni)
 	Expect(err).NotTo(HaveOccurred())
+	applyRancherManifest(name, manifest)
+
+	return waitManagementCluster(name)
+}
+
+// applyRancherManifest applies one object to the Rancher host cluster.
+func applyRancherManifest(name, manifest string) {
 	f, err := os.CreateTemp("", name+"-*.json")
 	Expect(err).NotTo(HaveOccurred())
 	defer os.Remove(f.Name())
@@ -646,12 +665,15 @@ func createRancherCluster(name, version, cni string) string {
 	Eventually(func() error {
 		attempt++
 		out, applyErr := rancherKubectl("apply", "-f", f.Name())
-		logCommand(fmt.Sprintf("Create rancher cluster %s (attempt %d)", name, attempt),
+		logCommand(fmt.Sprintf("Create rancher object %s (attempt %d)", name, attempt),
 			"kubectl apply -f - <<EOF\n"+manifest+"\nEOF", out, applyErr)
 
 		return applyErr
-	}, "5m", "10s").Should(Succeed(), "create rancher cluster %s", name)
+	}, "5m", "10s").Should(Succeed(), "create rancher object %s", name)
+}
 
+// waitManagementCluster returns the management cluster ID Rancher assigns to provisioning cluster name.
+func waitManagementCluster(name string) string {
 	var id string
 	Eventually(func() string {
 		id, _ = rancherKubectl("get", "clusters.provisioning.cattle.io", "-n", rancher.FleetNamespace, name,
@@ -699,12 +721,12 @@ func (r *RancherDay1) registrationToken(clusterID, what string,
 	return token
 }
 
-func (r *RancherDay1) waitClusterVersion(name, id, kubectlIP, version string, nodes int, timeout string) {
+func waitClusterVersion(name, id string, k *kube, version string, nodes int, timeout string) {
 	var last string
 	var pullSince time.Time
 	what := fmt.Sprintf("Waiting for %s on %s (%d nodes)", name, version, nodes)
 	Eventually(func(g Gomega) {
-		pulls := r.upgradeImagePullFailures(kubectlIP)
+		pulls := upgradeImagePullFailures(k)
 		switch {
 		case len(pulls) == 0:
 			pullSince = time.Time{}
@@ -719,9 +741,9 @@ func (r *RancherDay1) waitClusterVersion(name, id, kubectlIP, version string, no
 		g.Expect(err).NotTo(HaveOccurred())
 		reported, _ := rancherKubectl("get", "clusters.management.cattle.io", id,
 			"-o", "jsonpath={.status.version.gitVersion}")
-		kubelets, nodeErr := onNode(kubectlIP, downstreamKubectl(r.Product)+" get nodes -o jsonpath="+
-			"'{range .items[*]}{.metadata.name}={.status.nodeInfo.kubeletVersion}="+
-			"{.status.conditions[?(@.type==\"Ready\")].status} {end}'", time.Minute)
+		kubelets, nodeErr := k.kubectl(time.Minute, "get", "nodes", "-o", "jsonpath="+
+			"{range .items[*]}{.metadata.name}={.status.nodeInfo.kubeletVersion}="+
+			`{.status.conditions[?(@.type=="Ready")].status} {end}`)
 		logChange(&last, what, fmt.Sprintf("ready=%s rancher=%s nodes=[%s]", ready, reported, strings.TrimSpace(kubelets)))
 
 		g.Expect(ready).To(Equal("true"), "%s not ready", name)
@@ -737,9 +759,8 @@ func (r *RancherDay1) waitClusterVersion(name, id, kubectlIP, version string, no
 const upgradePullGrace = 5 * time.Minute
 
 // upgradeImagePullFailures lists the downstream SUC upgrade pods stuck pulling their image; errors count as none.
-func (r *RancherDay1) upgradeImagePullFailures(kubectlIP string) []string {
-	out, err := onNode(kubectlIP, downstreamKubectl(r.Product)+
-		" get pods -n cattle-system -l upgrade.cattle.io/plan -o json", time.Minute)
+func upgradeImagePullFailures(k *kube) []string {
+	out, err := k.kubectl(time.Minute, "get", "pods", "-n", "cattle-system", "-l", "upgrade.cattle.io/plan", "-o", "json")
 	if err != nil {
 		return nil
 	}
@@ -799,10 +820,12 @@ echo "== binaries"; ls -l /usr/local/bin/k3s /usr/local/bin/rke2 /usr/bin/rke2 /
 // to run in the last hour, e.g. `exec: "k3s": executable file not found in $PATH`.
 func (r *RancherDay1) systemAgentErrors(prefix string) string {
 	var lines []string
+	reached := false
 	for name, ip := range r.nodeIPs {
 		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
+		reached = true
 		out, err := onNode(ip, `sudo journalctl -u rancher-system-agent --since "-1h" --no-pager |`+
 			` grep -E "error executing instruction|level=error" | tail -n 5`, time.Minute)
 		if err != nil {
@@ -810,6 +833,9 @@ func (r *RancherDay1) systemAgentErrors(prefix string) string {
 		} else if out = strings.TrimSpace(out); out != "" {
 			lines = append(lines, fmt.Sprintf("%s (%s):\n%s", name, ip, out))
 		}
+	}
+	if !reached {
+		return "not collected: no SSH access to these nodes (node driver)"
 	}
 	if len(lines) == 0 {
 		return "none found"
@@ -820,15 +846,14 @@ func (r *RancherDay1) systemAgentErrors(prefix string) string {
 }
 
 // checkCNI checks an rke2 cluster deploys exactly the CNI it was created with, through rke2's HelmCharts.
-func (r *RancherDay1) checkCNI(name, kubectlIP, cni string) {
+func (r *RancherDay1) checkCNI(name string, k *kube, cni string) {
 	if r.Product != "rke2" {
 		return
 	}
-	cmd := downstreamKubectl(r.Product) + " get helmcharts.helm.cattle.io -n kube-system" +
-		" -o jsonpath='{.items[*].metadata.name}'"
 	var charts string
 	Eventually(func() error {
-		out, err := onNode(kubectlIP, cmd, time.Minute)
+		out, err := k.kubectl(time.Minute, "get", "helmcharts.helm.cattle.io", "-n", "kube-system",
+			"-o", "jsonpath={.items[*].metadata.name}")
 		if err != nil {
 			return err
 		}
@@ -909,7 +934,7 @@ func (r *RancherDay1) waitControlPlane(t *day1Target, what, timeout string, done
 		}
 		if heldFor(&phaseSince, !done(cp), time.Now()) > phaseStall {
 			StopTrying(fmt.Sprintf("%s on %s stuck at %s for %s; rancher: %q; downstream rancher-webhook pods:\n%s",
-				what, t.custom, phases, phaseStall, cp.ReadyMessage(), r.webhookPods(t.customKubectlIP))).Now()
+				what, t.custom, phases, phaseStall, cp.ReadyMessage(), webhookPods(t.customKube))).Now()
 		}
 		g.Expect(done(cp)).To(BeTrue(), "%s not finished: create=%s restore=%s ready=%v", what,
 			cp.Status.ETCDSnapshotCreatePhase, cp.Status.ETCDSnapshotRestorePhase, cp.Ready())
@@ -921,9 +946,8 @@ func (r *RancherDay1) waitControlPlane(t *day1Target, what, timeout string, done
 const phaseStall = 15 * time.Minute
 
 // webhookPods shows where a downstream cluster's rancher-webhook runs, since it fails closed when it can't.
-func (r *RancherDay1) webhookPods(kubectlIP string) string {
-	out, err := onNode(kubectlIP, downstreamKubectl(r.Product)+
-		" get pods -n cattle-system -l app=rancher-webhook -o wide", time.Minute)
+func webhookPods(k *kube) string {
+	out, err := k.kubectl(time.Minute, "get", "pods", "-n", "cattle-system", "-l", "app=rancher-webhook", "-o", "wide")
 	if err != nil {
 		return "unavailable: " + err.Error()
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 	"github.com/aws/aws-sdk-go/aws/awserr"
 	"github.com/aws/aws-sdk-go/service/ec2"
 
+	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
 	"github.com/rancher/distros-test-framework/internal/resources"
 )
 
@@ -221,6 +223,72 @@ func (c Client) recordInstances(ids ...string) {
 	if err != nil {
 		resources.LogLevel("warn", "record instances %v in %s for destroy.sh: %v", ids, path, err)
 	}
+}
+
+// TrackTaggedInstances finds the live instances tagged driver.RunTagKey=runID (created by Rancher's node
+// driver) and tracks and records the ones not seen yet, so cleanup and destroy.sh terminate them too.
+func (c Client) TrackTaggedInstances(ctx context.Context, runID string) ([]string, error) {
+	if runID == "" {
+		return nil, errors.New("no run ID to find tagged instances by")
+	}
+	out, err := c.ec2.DescribeInstancesWithContext(ctx, &ec2.DescribeInstancesInput{
+		Filters: []*ec2.Filter{
+			{Name: aws.String("tag:" + driver.RunTagKey), Values: aws.StringSlice([]string{runID})},
+			{Name: aws.String("instance-state-name"), Values: aws.StringSlice(liveStates)},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list instances tagged %s=%s: %w", driver.RunTagKey, runID, err)
+	}
+	var ids, fresh []string
+	known := map[string]bool{}
+	for _, id := range TrackedInstanceIDs() {
+		known[id] = true
+	}
+	for _, r := range out.Reservations {
+		for _, in := range r.Instances {
+			id := aws.StringValue(in.InstanceId)
+			ids = append(ids, id)
+			if !known[id] {
+				known[id] = true
+				fresh = append(fresh, id)
+			}
+		}
+	}
+	if len(fresh) > 0 {
+		trackInstances(fresh...)
+		c.recordInstances(fresh...)
+	}
+
+	return ids, nil
+}
+
+// liveStates are the instance states a run's cleanup still has to terminate.
+var liveStates = []string{"pending", "running", "stopping", "stopped"}
+
+// MarkTaggedRun tells the run's destroy.sh to also sweep instances tagged with its run ID.
+func (c Client) MarkTaggedRun() error {
+	path := c.infra.Aws.TrackedInstancesFile
+	if path == "" {
+		return nil // no qainfra run directory, e.g. a local run without state
+	}
+
+	return os.WriteFile(filepath.Join(filepath.Dir(path), driver.TaggedInstancesMarker), nil, 0o600)
+}
+
+// SecurityGroupName returns a security group's name; Rancher's EC2 machine config takes names, not IDs.
+func (c Client) SecurityGroupName(ctx context.Context, id string) (string, error) {
+	out, err := c.ec2.DescribeSecurityGroupsWithContext(ctx, &ec2.DescribeSecurityGroupsInput{
+		GroupIds: aws.StringSlice([]string{id}),
+	})
+	if err != nil {
+		return "", fmt.Errorf("describe security group %s: %w", id, err)
+	}
+	if len(out.SecurityGroups) != 1 {
+		return "", fmt.Errorf("security group %s: found %d", id, len(out.SecurityGroups))
+	}
+
+	return aws.StringValue(out.SecurityGroups[0].GroupName), nil
 }
 
 // ForgetInstances drops terminated ids from the tracked-instances file, so destroy.sh skips them.

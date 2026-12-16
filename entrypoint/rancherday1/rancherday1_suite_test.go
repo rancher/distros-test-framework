@@ -50,6 +50,7 @@ var (
 	runImport      bool
 	runReboot      bool
 	runSnapshot    bool
+	provisionType  string
 	releaseChecks  bool
 	qaseCaseSet    string
 	versionList    string
@@ -79,6 +80,7 @@ var envFlags = map[string]string{
 	"runImport":                  "RUN_IMPORT",
 	"runReboot":                  "RUN_REBOOT",
 	"runSnapshot":                "RUN_SNAPSHOT",
+	"provisionType":              "PROVISION_TYPE",
 	"releaseChecks":              "RELEASE_CHECKS",
 	"versions":                   "VERSIONS",
 	"k8sPreviousVersions":        "K8S_PREVIOUS_VERSIONS",
@@ -122,6 +124,8 @@ func TestMain(m *testing.M) {
 	flag.BoolVar(&runProvision, "runProvision", true, "run the custom cluster provision workflow")
 	flag.BoolVar(&runSnapshot, "runSnapshot", true,
 		"take an etcd snapshot of the provisioned custom cluster and restore it (needs runProvision)")
+	flag.StringVar(&provisionType, "provisionType", testcase.ProvisionTypeCustom,
+		"how the provisioned cluster gets its nodes: custom (registered EC2 nodes) or nodedriver (Rancher EC2 machine pools)")
 	flag.BoolVar(&runImport, "runImport", true, "run the standalone cluster import+upgrade workflow")
 	flag.BoolVar(&runReboot, "runReboot", true, "reboot the host cluster nodes and check Rancher comes back")
 	flag.BoolVar(&releaseChecks, "releaseChecks", true,
@@ -160,13 +164,14 @@ func TestMain(m *testing.M) {
 		Product: cfg.Product, Version: version, Targets: day1Targets,
 		ResourceName: cfg.ResourceName, ForcePasswordChange: forceReset,
 		RunProvision: runProvision, RunImport: runImport, RunReboot: runReboot, RunSnapshot: runSnapshot,
+		ProvisionType: provisionType,
 	}
 	if _, ok := qaseCaseSets[qaseCaseSet]; !ok {
 		resources.LogLevel("error", "qaseCaseSet must be rc or postrelease, got %q\n", qaseCaseSet)
 		os.Exit(1)
 	}
-	resources.LogLevel("info", "Workflows: provision=%t, snapshot/restore=%t, import+upgrade=%t, host reboot=%t; "+
-		"Qase case set %s", runProvision, runProvision && runSnapshot, runImport, runReboot, qaseCaseSet)
+	resources.LogLevel("info", "Workflows: provision=%t (%s), snapshot/restore=%t, import+upgrade=%t, host reboot=%t; "+
+		"Qase case set %s", runProvision, provisionType, runProvision && runSnapshot, runImport, runReboot, qaseCaseSet)
 	day1Cfg.ProvisionNodes, day1Cfg.ImportNodes = parseLayouts()
 	validateNodeOptions(&day1Cfg)
 	validateDay1(&day1Cfg)
@@ -176,6 +181,9 @@ func TestMain(m *testing.M) {
 	entrypoint.ValidateRancherDeploy(cfg, flags)
 	checkReleaseArtifacts(releaseVersions())
 	cluster, infraConfig = entrypoint.SetupClusterInfra(cfg)
+	if infraConfig != nil && infraConfig.InfraProvisioner != nil {
+		day1Cfg.RunID = infraConfig.InfraProvisioner.RunID
+	}
 	day1 = testcase.NewRancherDay1(cluster, &day1Cfg)
 	os.Exit(m.Run())
 }
@@ -241,6 +249,17 @@ func validateNodeOptions(cfg *testcase.RancherDay1Config) {
 	fail := func(format string, args ...any) {
 		resources.LogLevel("error", format+"\n", args...)
 		os.Exit(1)
+	}
+	switch provisionType {
+	case testcase.ProvisionTypeCustom:
+	case testcase.ProvisionTypeNodeDriver:
+		// Rancher's cloud credential needs static keys; only their presence is checked.
+		if os.Getenv("AWS_ACCESS_KEY_ID") == "" || os.Getenv("AWS_SECRET_ACCESS_KEY") == "" {
+			fail("provisionType=nodedriver needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY")
+		}
+	default:
+		fail("provisionType must be %s or %s, got %q", testcase.ProvisionTypeCustom, testcase.ProvisionTypeNodeDriver,
+			provisionType)
 	}
 	if cfg.Product != "rke2" && importServer+importWorker+importFiles != "" {
 		fail("importServerFlags, importWorkerFlags and importOptionalFiles are rke2-only")

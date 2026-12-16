@@ -35,9 +35,10 @@ type day1Target struct {
 	Target
 	custom, imported string // Rancher cluster names
 
-	customID, customKubectlIP string
-	customErr                 error
-	customReady               bool
+	customID    string
+	customKube  *kube
+	customErr   error
+	customReady bool
 
 	snapGen                int
 	snapBefore             map[string]bool
@@ -48,6 +49,7 @@ type day1Target struct {
 	restoreErr error
 
 	importID, importKubectlIP string
+	importKube                *kube
 	importErr                 error
 	importReady               bool
 
@@ -160,19 +162,25 @@ func (r *RancherDay1) CheckCreateDropdown(i int) {
 func (r *RancherDay1) ProvisionCustom(i int) {
 	r.requireProvisionRun()
 	r.provisionOnce.Do(r.startProvisioning)
+	// Rancher may still create node-driver machines after a failure, so track them either way.
+	defer r.trackTaggedInstances()
 	t := r.targets[i]
 	Expect(t.customErr).NotTo(HaveOccurred(), "start %s on %s", t.custom, t.Version)
 
-	r.waitClusterVersion(t.custom, t.customID, t.customKubectlIP, t.Version, len(r.ProvisionNodes), "40m")
+	waitClusterVersion(t.custom, t.customID, t.customKube, t.Version, len(r.ProvisionNodes), "40m")
 	t.customReady = true
 	r.logNodeConfigs(t.custom + "-")
-	r.checkCNI(t.custom, t.customKubectlIP, t.ProvisionCNI)
+	r.checkCNI(t.custom, t.customKube, t.ProvisionCNI)
 	r.openAndShoot(clusterListPath, t.custom, "custom-provisioned-"+t.Version)
 }
 
 // startProvisioning creates every version's custom cluster, launches all their nodes at once and
 // registers them in parallel; Rancher then provisions the clusters side by side.
 func (r *RancherDay1) startProvisioning() {
+	if r.ProvisionType == ProvisionTypeNodeDriver {
+		r.startNodeDriverProvisioning()
+		return
+	}
 	tokens := map[*day1Target]*rancher.RegistrationToken{}
 	for _, t := range r.targets {
 		t.customErr = InterceptGomegaFailure(func() {
@@ -195,12 +203,12 @@ func (r *RancherDay1) startProvisioning() {
 		}
 	}
 	nodes := r.launchNodesFor(names, owner, func(t *day1Target, err error) { t.customErr = err })
-	registerCustomNodes(names, owner, roles, nodes, tokens)
+	registerCustomNodes(r.Product, names, owner, roles, nodes, tokens)
 }
 
 // registerCustomNodes runs every node's registration command at once, then logs them in order and records
 // each version's first failure and its kubectl node.
-func registerCustomNodes(names []string, owner map[string]*day1Target, roles map[string][]string,
+func registerCustomNodes(product string, names []string, owner map[string]*day1Target, roles map[string][]string,
 	nodes map[string]downstreamNode, tokens map[*day1Target]*rancher.RegistrationToken,
 ) {
 	type registration struct {
@@ -237,8 +245,8 @@ func registerCustomNodes(names []string, owner map[string]*day1Target, roles map
 				t.custom, redactErr(token, res.err), tailLines(token.Redact(strings.TrimSpace(res.out)), 15))
 		}
 		// etcd-only and worker-only nodes run no apiserver, so check the cluster from a control-plane node.
-		if t.customKubectlIP == "" && rancher.CountRole([][]string{roles[name]}, "controlplane") == 1 {
-			t.customKubectlIP = ip
+		if t.customKube == nil && rancher.CountRole([][]string{roles[name]}, "controlplane") == 1 {
+			t.customKube = nodeKube(product, ip)
 		}
 	}
 }
@@ -268,17 +276,20 @@ func (r *RancherDay1) SnapshotCustom(i int) {
 }
 
 func (r *RancherDay1) startSnapshots() {
-	kubectl := downstreamKubectl(r.Product)
-	markerCmd := kubectl + " delete configmap " + day1Marker + " -n default --ignore-not-found && " +
-		kubectl + " create configmap " + day1Marker + " -n default --from-literal=phase=before-snapshot"
 	for _, t := range r.targets {
 		if !t.customReady {
 			continue
 		}
 		t.snapErr = InterceptGomegaFailure(func() {
-			out, err := onNode(t.customKubectlIP, markerCmd, time.Minute)
-			logCommand("Create marker on "+t.custom+" via "+t.customKubectlIP, markerCmd, out, err)
-			Expect(err).NotTo(HaveOccurred(), "create marker configmap on %s", t.custom)
+			for _, args := range [][]string{
+				{"delete", "configmap", day1Marker, "-n", "default", "--ignore-not-found"},
+				{"create", "configmap", day1Marker, "-n", "default", "--from-literal=phase=before-snapshot"},
+			} {
+				out, err := t.customKube.kubectl(time.Minute, args...)
+				logCommand("Marker on "+t.custom+" via "+t.customKube.via, kubectlLine(args...), out, err)
+				Expect(err).NotTo(HaveOccurred(), "create marker configmap on %s", t.custom)
+			}
+			var err error
 			t.snapBefore, err = rancher.SnapshotNames(listSnapshots(t.custom))
 			Expect(err).NotTo(HaveOccurred())
 			t.snapGen = bumpGeneration(t.custom, "etcdSnapshotCreate", `{"generation":%d}`)
@@ -302,26 +313,26 @@ func (r *RancherDay1) RestoreCustom(i int) {
 		func(cp *rancher.ControlPlane) bool { return cp.SnapshotRestored(gen) },
 		func(cp *rancher.ControlPlane) bool { return cp.SnapshotRestoreFailed(gen) })
 
-	getCmd := downstreamKubectl(r.Product) + " get configmap " + day1Marker + " -n default -o jsonpath={.data.phase}"
+	get := []string{"get", "configmap", day1Marker, "-n", "default", "-o", "jsonpath={.data.phase}"}
 	var out string
 	Eventually(func() (err error) {
-		out, err = onNode(t.customKubectlIP, getCmd, time.Minute)
+		out, err = t.customKube.kubectl(time.Minute, get...)
 		return err
 	}, "10m", "15s").Should(Succeed(), "marker configmap missing on %s after restoring %s", t.custom, t.snapshot)
-	logCommand("Marker on "+t.custom+" after restoring "+t.snapshot, getCmd, out, nil)
-	r.waitClusterVersion(t.custom, t.customID, t.customKubectlIP, t.Version, len(r.ProvisionNodes), "20m")
+	logCommand("Marker on "+t.custom+" after restoring "+t.snapshot, kubectlLine(get...), out, nil)
+	waitClusterVersion(t.custom, t.customID, t.customKube, t.Version, len(r.ProvisionNodes), "20m")
 	r.openAndShoot(clusterListPath, t.custom, "custom-restored-"+t.Version)
 }
 
 func (r *RancherDay1) startRestores() {
-	deleteCmd := downstreamKubectl(r.Product) + " delete configmap " + day1Marker + " -n default"
+	del := []string{"delete", "configmap", day1Marker, "-n", "default"}
 	for _, t := range r.targets {
 		if t.snapshot == "" {
 			continue
 		}
 		t.restoreErr = InterceptGomegaFailure(func() {
-			out, err := onNode(t.customKubectlIP, deleteCmd, time.Minute)
-			logCommand("Delete marker on "+t.custom+" before restore", deleteCmd, out, err)
+			out, err := t.customKube.kubectl(time.Minute, del...)
+			logCommand("Delete marker on "+t.custom+" before restore", kubectlLine(del...), out, err)
 			Expect(err).NotTo(HaveOccurred(), "delete marker configmap on %s before restore", t.custom)
 			restore := fmt.Sprintf(`{"name":%q,"generation":%%d,"restoreRKEConfig":"none"}`, t.snapshot)
 			t.restoreGen = bumpGeneration(t.custom, "etcdSnapshotRestore", restore)
@@ -337,9 +348,9 @@ func (r *RancherDay1) ImportStandalone(i int) {
 	t := r.targets[i]
 	Expect(t.importErr).NotTo(HaveOccurred(), "start %s on %s", t.imported, t.PreviousVersion)
 
-	r.waitClusterVersion(t.imported, t.importID, t.importKubectlIP, t.PreviousVersion, len(r.ImportNodes), "20m")
+	waitClusterVersion(t.imported, t.importID, t.importKube, t.PreviousVersion, len(r.ImportNodes), "20m")
 	t.importReady = true
-	r.checkCNI(t.imported, t.importKubectlIP, t.ImportCNI)
+	r.checkCNI(t.imported, t.importKube, t.ImportCNI)
 	r.openAndShoot(clusterListPath, t.imported, "imported-"+t.PreviousVersion)
 }
 
@@ -378,7 +389,7 @@ func (r *RancherDay1) startImports() {
 				agents = append(agents, n.public+" ("+n.private+")")
 			}
 		}
-		t.importKubectlIP = ips[0]
+		t.importKubectlIP, t.importKube = ips[0], nodeKube(r.Product, ips[0])
 		wg.Add(1)
 		go func(t *day1Target) {
 			defer wg.Done()
@@ -604,8 +615,8 @@ func (r *RancherDay1) UpgradeImported(i int) {
 	r.upgradeOnce.Do(r.startUpgrades)
 	Expect(t.upgradeErr).NotTo(HaveOccurred(), "request the upgrade of %s to %s", t.imported, t.Version)
 
-	r.waitClusterVersion(t.imported, t.importID, t.importKubectlIP, t.Version, len(r.ImportNodes), "40m")
-	r.checkCNI(t.imported, t.importKubectlIP, t.ImportCNI)
+	waitClusterVersion(t.imported, t.importID, t.importKube, t.Version, len(r.ImportNodes), "40m")
+	r.checkCNI(t.imported, t.importKube, t.ImportCNI)
 	r.openAndShoot(clusterListPath, t.imported, "imported-upgraded-"+t.Version)
 }
 

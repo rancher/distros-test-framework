@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
 	"github.com/rancher/distros-test-framework/internal/resources"
 )
 
@@ -210,11 +211,12 @@ func writeDestroyScript(dir string, m *runManifest) error {
 		b.WriteString("set --\nif [ -n \"${AWS_REGION:-}\" ]; then set -- --region \"$AWS_REGION\"; fi\n")
 	}
 	b.WriteString(extraInstancesCleanup)
+	b.WriteString(taggedInstancesCleanup(m.RunID))
 	leaked := "if [ \"$EXTRA_FAILED\" != 0 ]; then echo \"run " + m.RunID +
 		": instances created outside tofu were not all terminated; see above\"; exit 1; fi\n"
 	// A run can be marked destroyed while suite-created instances remain, so they are checked first.
 	b.WriteString("if grep -q '\"status\": \"" + runStatusDestroyed + "\"' \"$MANIFEST\"; then\n")
-	b.WriteString("  terminate_extra \"$@\"\n  " + leaked)
+	b.WriteString("  terminate_extra \"$@\"\n  terminate_tagged \"$@\"\n  " + leaked)
 	b.WriteString("  echo \"run " + m.RunID + " already destroyed\"; exit 0\nfi\n")
 	b.WriteString("if [ \"${FORCE:-0}\" != \"1\" ] && ! grep -q '\"destroy_policy\": true' \"$MANIFEST\"; then\n")
 	b.WriteString("  echo \"run " + m.RunID + " was kept on purpose (destroy=false); ")
@@ -227,6 +229,8 @@ func writeDestroyScript(dir string, m *runManifest) error {
 		b.WriteString(" " + shellQuote(a))
 	}
 	b.WriteString("\n")
+	// Rancher recreates node-driver machines while it runs, so tagged instances go once tofu removed it.
+	b.WriteString("terminate_tagged \"$@\"\n")
 	// A leaked extra instance must fail the cleanup, but only after tofu destroy has still run.
 	b.WriteString(leaked)
 	b.WriteString("sed -i.bak 's/\"status\": \"[a-z_]*\"/\"status\": \"" + runStatusDestroyed + "\"/' \"$MANIFEST\"")
@@ -267,6 +271,34 @@ if [ -s "$EXTRA" ]; then
 fi
 }
 `
+
+// taggedInstancesCleanup defines terminate_tagged: when the suite marked the run (Rancher node-driver
+// clusters), it terminates the live instances tagged driver.RunTagKey=runID; args are the aws region options.
+func taggedInstancesCleanup(runID string) string {
+	tag := driver.RunTagKey + "=" + runID
+
+	return `TAGGED_MARKER="$RUN_DIR/` + driver.TaggedInstancesMarker + `"
+terminate_tagged() {
+if [ -f "$TAGGED_MARKER" ]; then
+  if ids=$(aws ec2 describe-instances "$@" --filters ` + shellQuote("Name=tag:"+driver.RunTagKey+",Values="+runID) +
+		` 'Name=instance-state-name,Values=pending,running,stopping,stopped' \
+      --query 'Reservations[].Instances[].InstanceId' --output text 2>&1); then
+    for id in $ids; do
+      case "$id" in i-*) ;; *) continue ;; esac
+      if aws ec2 terminate-instances "$@" --instance-ids "$id" >/dev/null 2>&1 &&
+        aws ec2 wait instance-terminated "$@" --instance-ids "$id"; then
+        echo "terminated $id (tagged ` + tag + `)"
+      else
+        echo "instance $id tagged ` + tag + ` was not terminated"; EXTRA_FAILED=1
+      fi
+    done
+  else
+    echo "list instances tagged ` + tag + ` failed: $ids"; EXTRA_FAILED=1
+  fi
+fi
+}
+`
+}
 
 // shellQuote single-quotes a value for POSIX sh.
 func shellQuote(s string) string {

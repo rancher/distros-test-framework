@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -219,6 +220,109 @@ func ImportCommand(insecureCommand, kubectl string) (string, error) {
 
 // ClusterManifest renders a provisioning.cattle.io/v1 Cluster. An empty version makes it an imported cluster;
 // an empty cni leaves the distro default CNI.
+// MachinePool is one node-driver pool of a provisioning cluster: Quantity machines with the same roles,
+// created from the machine config named MachineConfig.
+type MachinePool struct {
+	Name          string
+	Roles         []string
+	Quantity      int
+	MachineConfig string
+}
+
+// Pools turns a layout (one roles entry per node, as ParseLayout returns) into machine pools: each run of
+// nodes with the same roles is one pool, so etcd:3,controlplane:2,worker:1 is 3 pools and
+// etcd+controlplane:3,worker:1 is 2. Pools are named prefix-pool1, prefix-pool2, ...
+func Pools(layout [][]string, prefix string) []MachinePool {
+	var pools []MachinePool
+	for _, roles := range layout {
+		if n := len(pools); n > 0 && slices.Equal(pools[n-1].Roles, roles) {
+			pools[n-1].Quantity++
+			continue
+		}
+		pools = append(pools, MachinePool{
+			Name: fmt.Sprintf("%s-pool%d", prefix, len(pools)+1), Roles: roles, Quantity: 1,
+		})
+	}
+
+	return pools
+}
+
+// EC2MachineConfig is the Amazon EC2 node driver's settings for a cluster's machines.
+type EC2MachineConfig struct {
+	Region, Zone, VPCID, SubnetID, SecurityGroup string
+	AMI, InstanceType, RootSize, VolumeType      string
+	SSHUser                                      string
+	Tags                                         map[string]string
+}
+
+// EC2MachineConfigManifest renders an Amazonec2Config. The security group is used as is (readonly), so a
+// shared group is never changed, and Tags (e.g. the run tag) go on every instance the driver creates.
+func EC2MachineConfigManifest(name string, c *EC2MachineConfig) (string, error) {
+	keys := make([]string, 0, len(c.Tags))
+	for k := range c.Tags {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var tags []string
+	for _, k := range keys {
+		tags = append(tags, k, c.Tags[k])
+	}
+	b, err := json.Marshal(map[string]any{
+		"apiVersion":            "rke-machine-config.cattle.io/v1",
+		"kind":                  EC2MachineConfigKind,
+		"metadata":              map[string]any{"name": name, "namespace": FleetNamespace},
+		"region":                c.Region,
+		"zone":                  c.Zone,
+		"vpcId":                 c.VPCID,
+		"subnetId":              c.SubnetID,
+		"securityGroup":         []string{c.SecurityGroup},
+		"securityGroupReadonly": true,
+		"ami":                   c.AMI,
+		"instanceType":          c.InstanceType,
+		"rootSize":              c.RootSize,
+		"volumeType":            c.VolumeType,
+		"sshUser":               c.SSHUser,
+		"tags":                  strings.Join(tags, ","),
+	})
+
+	return string(b), err
+}
+
+// EC2MachineConfigKind is the Amazon EC2 node driver's machine config kind.
+const EC2MachineConfigKind = "Amazonec2Config"
+
+// NodeDriverClusterManifest renders a provisioning cluster whose machines Rancher creates in pools, each from
+// its machine config, with the given cloud credential.
+func NodeDriverClusterManifest(name, kubernetesVersion, cni, credential string, pools []MachinePool) (string, error) {
+	machinePools := make([]map[string]any, len(pools))
+	for i, p := range pools {
+		machinePools[i] = map[string]any{
+			"name":             p.Name,
+			"quantity":         p.Quantity,
+			"etcdRole":         slices.Contains(p.Roles, "etcd"),
+			"controlPlaneRole": slices.Contains(p.Roles, "controlplane"),
+			"workerRole":       slices.Contains(p.Roles, "worker"),
+			"machineConfigRef": map[string]string{"kind": EC2MachineConfigKind, "name": p.MachineConfig},
+		}
+	}
+	rkeConfig := map[string]any{"machinePools": machinePools}
+	if cni != "" {
+		rkeConfig["machineGlobalConfig"] = map[string]any{"cni": cni}
+	}
+	b, err := json.Marshal(map[string]any{
+		"apiVersion": "provisioning.cattle.io/v1",
+		"kind":       "Cluster",
+		"metadata":   map[string]any{"name": name, "namespace": FleetNamespace},
+		"spec": map[string]any{
+			"kubernetesVersion":         kubernetesVersion,
+			"cloudCredentialSecretName": credential,
+			"rkeConfig":                 rkeConfig,
+		},
+	})
+
+	return string(b), err
+}
+
 func ClusterManifest(name, kubernetesVersion, cni string) (string, error) {
 	spec := map[string]any{}
 	if kubernetesVersion != "" {

@@ -99,6 +99,46 @@ func (c *Client) ChannelReleases(ctx context.Context, product string) ([]string,
 	return versions, nil
 }
 
+// CreateAmazonEC2Credential creates a Rancher cloud credential for the Amazon EC2 node driver and returns
+// its secret name (cattle-global-data:cc-...), which a node-driver cluster's cloudCredentialSecretName takes.
+func (c *Client) CreateAmazonEC2Credential(ctx context.Context, name, accessKey, secretKey, region string) (string, error) {
+	in := map[string]any{
+		"type": "cloudCredential",
+		"name": name,
+		"amazonec2credentialConfig": map[string]string{
+			"accessKey": accessKey, "secretKey": secretKey, "defaultRegion": region,
+		},
+	}
+	var out struct {
+		ID string `json:"id"`
+	}
+	// The error never carries the request body, so the keys can't reach a log through it.
+	if err := c.do(ctx, http.MethodPost, "/v3/cloudcredentials", in, &out); err != nil {
+		return "", fmt.Errorf("create cloud credential %s: %w", name, err)
+	}
+	if out.ID == "" {
+		return "", fmt.Errorf("create cloud credential %s: no id returned", name)
+	}
+
+	return out.ID, nil
+}
+
+// GenerateKubeconfig returns a kubeconfig for a downstream cluster that reaches it through Rancher.
+func (c *Client) GenerateKubeconfig(ctx context.Context, clusterID string) (string, error) {
+	var out struct {
+		Config string `json:"config"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/v3/clusters/"+url.PathEscape(clusterID)+"?action=generateKubeconfig",
+		nil, &out); err != nil {
+		return "", fmt.Errorf("generate kubeconfig for %s: %w", clusterID, err)
+	}
+	if out.Config == "" {
+		return "", fmt.Errorf("generate kubeconfig for %s: empty config", clusterID)
+	}
+
+	return out.Config, nil
+}
+
 // ClusterState is the state Rancher's Steve API computes for a cluster; the cluster list shows it.
 type ClusterState struct {
 	Name          string `json:"name"`
