@@ -129,13 +129,18 @@ func splitList(s string) []string {
 }
 
 // newTargets keeps today's cluster names for a single version and adds the minor when there are several.
-func newTargets(targets []Target) []*day1Target {
+// Node-driver clusters carry the job's prefix and version, since their EC2 instances are named after them.
+func newTargets(cfg *RancherDay1Config) []*day1Target {
+	targets := cfg.Targets
 	out := make([]*day1Target, len(targets))
 	for i, t := range targets {
 		custom, imported := day1CustomCluster, day1ImportCluster
 		if len(targets) > 1 {
 			custom += "-" + ClusterSuffix(t.Version)
 			imported += "-" + ClusterSuffix(t.Version)
+		}
+		if cfg.ProvisionType == ProvisionTypeNodeDriver {
+			custom = nodeDriverClusterName(cfg.ResourceName, t.Version, cfg.Product)
 		}
 		out[i] = &day1Target{Target: t, custom: custom, imported: imported}
 	}

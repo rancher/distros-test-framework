@@ -22,17 +22,21 @@ func TestZoneLetter(t *testing.T) {
 	}
 }
 
-func TestPoolPrefix(t *testing.T) {
-	for v, want := range map[string]string{
-		"v1.37.4-rc4+rke2r1": "1374rc4prov", "v1.36.8+k3s1": "1368prov", "v1.35.12-rc3+rke2r1": "13512rc3prov",
+func TestNodeDriverClusterName(t *testing.T) {
+	for _, c := range [][4]string{
+		{"agr1372", "v1.37.4-rc4+rke2r1", "rke2", "agr1372-1374rc4-rke2-prov"},
+		{"agr1372", "v1.36.8+k3s1", "k3s", "agr1372-1368-k3s-prov"},
+		{"My_Run.1", "v1.35.12-rc3+rke2r1", "rke2", "my-run-1-13512rc3-rke2-prov"},
+		{"", "v1.35.12+k3s1", "k3s", "day1-13512-k3s-prov"},
 	} {
-		if got := poolPrefix(v); got != want {
-			t.Errorf("poolPrefix(%s) = %q, want %q", v, got, want)
+		if got := nodeDriverClusterName(c[0], c[1], c[2]); got != c[3] {
+			t.Errorf("nodeDriverClusterName(%q, %s) = %q, want %q", c[0], c[1], got, c[3])
 		}
 	}
-	// The longest machine name Rancher builds must stay a readable hostname, not a hash.
-	if n := len("day1-custom-1-35-" + poolPrefix("v1.35.12-rc3+rke2r1") + "-pool3-abcde-fghij"); n > 63 {
-		t.Errorf("machine name is %d characters, over the 63 Rancher keeps", n)
+	// qainfra caps RESOURCE_NAME at 9 characters; the machine name must stay a readable hostname, not a hash.
+	name := nodeDriverClusterName("abcdefghi", "v1.35.12-rc3+rke2r1", "rke2") + "-pool3-abcde-fghij"
+	if len(name) > 63 {
+		t.Errorf("machine name %s is %d characters, over the 63 Rancher keeps", name, len(name))
 	}
 }
 

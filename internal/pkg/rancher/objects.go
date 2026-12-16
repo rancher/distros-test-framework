@@ -231,8 +231,8 @@ type MachinePool struct {
 
 // Pools turns a layout (one roles entry per node, as ParseLayout returns) into machine pools: each run of
 // nodes with the same roles is one pool, so etcd:3,controlplane:2,worker:1 is 3 pools and
-// etcd+controlplane:3,worker:1 is 2. Pools are named prefix-pool1, prefix-pool2, ...
-func Pools(layout [][]string, prefix string) []MachinePool {
+// etcd+controlplane:3,worker:1 is 2. Pools are named pool1, pool2, ...; Rancher prefixes the cluster name.
+func Pools(layout [][]string) []MachinePool {
 	var pools []MachinePool
 	for _, roles := range layout {
 		if n := len(pools); n > 0 && slices.Equal(pools[n-1].Roles, roles) {
@@ -240,7 +240,7 @@ func Pools(layout [][]string, prefix string) []MachinePool {
 			continue
 		}
 		pools = append(pools, MachinePool{
-			Name: fmt.Sprintf("%s-pool%d", prefix, len(pools)+1), Roles: roles, Quantity: 1,
+			Name: fmt.Sprintf("pool%d", len(pools)+1), Roles: roles, Quantity: 1,
 		})
 	}
 

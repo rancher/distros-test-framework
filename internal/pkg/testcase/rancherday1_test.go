@@ -306,16 +306,24 @@ func TestParseTargets(t *testing.T) {
 }
 
 func TestNewTargetsNames(t *testing.T) {
-	one := newTargets([]Target{{Version: "v1.37.3+rke2r1"}})
+	one := newTargets(&RancherDay1Config{Targets: []Target{{Version: "v1.37.3+rke2r1"}}})
 	if one[0].custom != "day1-custom" || one[0].imported != "day1-import" {
 		t.Errorf("a single version must keep today's cluster names, got %s / %s", one[0].custom, one[0].imported)
 	}
-	many := newTargets([]Target{{Version: "v1.37.3+rke2r1"}, {Version: "v1.36.7-rc1+rke2r1"}})
+	many := newTargets(&RancherDay1Config{Targets: []Target{{Version: "v1.37.3+rke2r1"}, {Version: "v1.36.7-rc1+rke2r1"}}})
 	if many[1].custom != "day1-custom-1-36" || many[1].imported != "day1-import-1-36" {
 		t.Errorf("several versions are named by minor, got %s / %s", many[1].custom, many[1].imported)
 	}
 	if debugLabel(many[1].imported) != "import-1-36" || debugLabel(one[0].custom) != "custom" {
 		t.Errorf("debug labels %q %q", debugLabel(many[1].imported), debugLabel(one[0].custom))
+	}
+	nd := newTargets(&RancherDay1Config{
+		Product: "rke2", ResourceName: "agr1372", ProvisionType: ProvisionTypeNodeDriver,
+		Targets: []Target{{Version: "v1.37.4-rc4+rke2r1"}, {Version: "v1.36.8+rke2r1"}},
+	})
+	if nd[0].custom != "agr1372-1374rc4-rke2-prov" || nd[1].custom != "agr1372-1368-rke2-prov" ||
+		nd[1].imported != "day1-import-1-36" {
+		t.Errorf("node-driver names %s, %s, %s", nd[0].custom, nd[1].custom, nd[1].imported)
 	}
 }
 

@@ -93,7 +93,7 @@ func NewRancherDay1(cluster *driver.Cluster, cfg *RancherDay1Config) *RancherDay
 		artifactsDir:      filepath.Join(resources.BasePath(), "artifacts", "rancherday1"),
 		baseURL:           "https://" + cluster.FQDN,
 		nodeIPs:           map[string]string{},
-		targets:           newTargets(cfg.Targets),
+		targets:           newTargets(cfg),
 	}
 }
 

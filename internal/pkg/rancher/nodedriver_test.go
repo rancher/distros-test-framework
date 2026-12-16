@@ -17,25 +17,25 @@ func TestPools(t *testing.T) {
 		want   []MachinePool
 	}{
 		{"etcd:3,cp:2,worker:1", []MachinePool{
-			{Name: "day1-pool1", Roles: []string{"etcd"}, Quantity: 3},
-			{Name: "day1-pool2", Roles: []string{"controlplane"}, Quantity: 2},
-			{Name: "day1-pool3", Roles: []string{"worker"}, Quantity: 1},
+			{Name: "pool1", Roles: []string{"etcd"}, Quantity: 3},
+			{Name: "pool2", Roles: []string{"controlplane"}, Quantity: 2},
+			{Name: "pool3", Roles: []string{"worker"}, Quantity: 1},
 		}},
 		{"etcd+cp:3,worker:1", []MachinePool{
-			{Name: "day1-pool1", Roles: []string{"etcd", "controlplane"}, Quantity: 3},
-			{Name: "day1-pool2", Roles: []string{"worker"}, Quantity: 1},
+			{Name: "pool1", Roles: []string{"etcd", "controlplane"}, Quantity: 3},
+			{Name: "pool2", Roles: []string{"worker"}, Quantity: 1},
 		}},
 		{"etcd:1,worker:1,etcd:1", []MachinePool{
-			{Name: "day1-pool1", Roles: []string{"etcd"}, Quantity: 1},
-			{Name: "day1-pool2", Roles: []string{"worker"}, Quantity: 1},
-			{Name: "day1-pool3", Roles: []string{"etcd"}, Quantity: 1},
+			{Name: "pool1", Roles: []string{"etcd"}, Quantity: 1},
+			{Name: "pool2", Roles: []string{"worker"}, Quantity: 1},
+			{Name: "pool3", Roles: []string{"etcd"}, Quantity: 1},
 		}},
 	} {
 		layout, err := ParseLayout(tc.layout)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := Pools(layout, "day1"); !reflect.DeepEqual(got, tc.want) {
+		if got := Pools(layout); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("Pools(%s) = %+v, want %+v", tc.layout, got, tc.want)
 		}
 	}
@@ -59,7 +59,7 @@ func TestNodeDriverManifests(t *testing.T) {
 	}
 
 	layout, _ := ParseLayout("etcd+cp:3,worker:1")
-	pools := Pools(layout, "day1")
+	pools := Pools(layout)
 	pools[0].MachineConfig, pools[1].MachineConfig = "day1-mc1", "day1-mc2"
 	cluster, err := NodeDriverClusterManifest("day1", "v1.37.2+rke2r1", "", "cattle-global-data:cc-1", pools)
 	if err != nil {
@@ -82,7 +82,7 @@ func TestNodeDriverManifests(t *testing.T) {
 	first, _ := got[0].(map[string]any)
 	ref, _ := first["machineConfigRef"].(map[string]any)
 	if first["quantity"] != 3.0 || first["etcdRole"] != true || first["controlPlaneRole"] != true ||
-		first["workerRole"] != false || first["name"] != "day1-pool1" || ref["name"] != "day1-mc1" {
+		first["workerRole"] != false || first["name"] != "pool1" || ref["name"] != "day1-mc1" {
 		t.Fatalf("pool1 = %v", first)
 	}
 }

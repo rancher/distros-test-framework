@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -122,13 +123,20 @@ func (r *RancherDay1) prepareNodeDriver() string {
 	return credential
 }
 
-// poolPrefix names pools after the version, e.g. v1.37.4-rc4+rke2r1 -> 1374rc4prov: Rancher names each
-// machine, and so its EC2 instance, <cluster>-<pool>-<suffix>, and it hashes names over 63 characters.
-func poolPrefix(version string) string {
+// nodeDriverClusterName is e.g. agr1372-1374rc4-rke2-prov: Rancher names each machine, and so its EC2
+// instance, <cluster>-<pool>-<suffix>, and hashes names over 63 characters.
+func nodeDriverClusterName(prefix, version, product string) string {
 	v, _, _ := strings.Cut(strings.TrimPrefix(version, "v"), "+")
+	short := strings.ToLower(strings.NewReplacer(".", "", "-", "").Replace(v))
+	prefix = strings.Trim(invalidNameChars.ReplaceAllString(strings.ToLower(prefix), "-"), "-")
+	if prefix == "" {
+		prefix = "day1"
+	}
 
-	return strings.ToLower(strings.NewReplacer(".", "", "-", "").Replace(v)) + "prov"
+	return prefix + "-" + short + "-" + product + "-prov"
 }
+
+var invalidNameChars = regexp.MustCompile(`[^a-z0-9-]+`)
 
 // zoneLetter turns us-east-2a into the "a" the EC2 machine config takes; empty is the driver's default zone.
 func zoneLetter(zone, region string) string {
@@ -140,7 +148,7 @@ func zoneLetter(zone, region string) string {
 }
 
 func (r *RancherDay1) createNodeDriverCluster(t *day1Target, credential string) {
-	pools := rancher.Pools(r.ProvisionNodes, poolPrefix(t.Version))
+	pools := rancher.Pools(r.ProvisionNodes)
 	var layout []string
 	for i := range pools {
 		pools[i].MachineConfig = fmt.Sprintf("%s-pool%d", t.custom, i+1)
