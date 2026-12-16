@@ -181,9 +181,7 @@ func TestMain(m *testing.M) {
 	entrypoint.ValidateRancherDeploy(cfg, flags)
 	checkReleaseArtifacts(releaseVersions())
 	cluster, infraConfig = entrypoint.SetupClusterInfra(cfg)
-	if infraConfig != nil && infraConfig.InfraProvisioner != nil {
-		day1Cfg.RunID = infraConfig.InfraProvisioner.RunID
-	}
+	day1Cfg.RunID = cluster.Aws.RunID
 	day1 = testcase.NewRancherDay1(cluster, &day1Cfg)
 	os.Exit(m.Run())
 }
