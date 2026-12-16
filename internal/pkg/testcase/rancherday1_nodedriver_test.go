@@ -22,6 +22,20 @@ func TestZoneLetter(t *testing.T) {
 	}
 }
 
+func TestPoolPrefix(t *testing.T) {
+	for v, want := range map[string]string{
+		"v1.37.4-rc4+rke2r1": "1374rc4prov", "v1.36.8+k3s1": "1368prov", "v1.35.12-rc3+rke2r1": "13512rc3prov",
+	} {
+		if got := poolPrefix(v); got != want {
+			t.Errorf("poolPrefix(%s) = %q, want %q", v, got, want)
+		}
+	}
+	// The longest machine name Rancher builds must stay a readable hostname, not a hash.
+	if n := len("day1-custom-1-35-" + poolPrefix("v1.35.12-rc3+rke2r1") + "-pool3-abcde-fghij"); n > 63 {
+		t.Errorf("machine name is %d characters, over the 63 Rancher keeps", n)
+	}
+}
+
 func TestNilKubeIsUnreachable(t *testing.T) {
 	var k *kube
 	if _, err := k.kubectl(time.Second, "get", "nodes"); err == nil {
