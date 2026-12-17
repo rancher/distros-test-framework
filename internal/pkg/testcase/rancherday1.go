@@ -164,8 +164,7 @@ func (r *RancherDay1) RebootHost() {
 	waitRancherIdle("before the host reboot", rebootQuiet, "30m")
 	downstream := r.readyDownstream("before the host reboot")
 	// Record every cluster's final state before the reboot changes anything, to compare with the one after.
-	r.waitClustersActive(downstream, "before the host reboot")
-	r.openAndShoot(clusterListPath, "local", PreRebootShot)
+	r.shootClustersActive(downstream, "before the host reboot", 0, PreRebootShot)
 	ips := append(append([]string{}, r.cluster.ServerIPs...), r.cluster.AgentIPs...)
 	boots := make(map[string]string, len(ips))
 	for _, ip := range ips {
@@ -211,28 +210,79 @@ func (r *RancherDay1) RebootHost() {
 		_, err := r.api.ChannelReleases(context.Background(), r.Product)
 		return err
 	}, "10m", "15s").Should(Succeed(), "rancher API not answering after the host reboot")
-	// Ready=True comes before the cluster list's state settles, so wait for Active before the screenshot.
-	r.waitClustersActive(downstream, "after the host reboot")
-	r.openAndShoot(clusterListPath, "local", "rancher-after-host-reboot")
+	// Restarted controllers can show Active and only then Unavailable until the agents reconnect (archive 28).
+	r.shootClustersActive(downstream, "after the host reboot", activeHold, "rancher-after-host-reboot")
 }
 
 // waitClustersActive waits until the cluster list would show local and each of clusters (name -> id) as a
 // plain Active, the state the screenshot is meant to record.
-func (r *RancherDay1) waitClustersActive(clusters map[string]string, when string) {
-	names := []string{"local"}
+// activeHold is how long the clusters must stay Active after the reboot before the cluster list is shot.
+const activeHold = 3 * time.Minute
+
+// activeShotTries bounds the retakes of a screenshot during which a cluster left Active.
+const activeShotTries = 3
+
+// shootClustersActive screenshots the cluster list between two checks that local and clusters show Active,
+// so a shot taken while a state changes is retaken instead of recorded.
+func (r *RancherDay1) shootClustersActive(clusters map[string]string, when string, hold time.Duration, name string) {
+	names := clusterNames(clusters)
+	for attempt := 1; ; attempt++ {
+		r.waitClustersActive(names, when, hold)
+		Expect(r.browser.Open(clusterListPath, "local", 3*time.Minute)).To(Succeed())
+		shot, err := r.browser.Screenshot(name)
+		Expect(err).NotTo(HaveOccurred())
+		states, err := r.api.ProvisioningClusterStates(context.Background())
+		Expect(err).NotTo(HaveOccurred(), "read the cluster states after the screenshot %s", when)
+		pending := rancher.NotActive(states, names)
+		if len(pending) == 0 {
+			recordScreenshot(shot)
+			resources.LogLevel("info", "Screenshot: %s", shot)
+
+			return
+		}
+		Expect(os.Remove(shot)).To(Succeed())
+		Expect(attempt).To(BeNumerically("<", activeShotTries),
+			"clusters kept leaving Active %s, during %d screenshots: %s", when, attempt, strings.Join(pending, "; "))
+		resources.LogLevel("warn", "Clusters left Active during the screenshot %s, retaking it: %s", when,
+			strings.Join(pending, "; "))
+	}
+}
+
+func clusterNames(clusters map[string]string) []string {
+	names := make([]string, 0, len(clusters))
 	for name := range clusters {
 		names = append(names, name)
 	}
-	sort.Strings(names[1:])
+	sort.Strings(names)
+
+	return append([]string{"local"}, names...)
+}
+
+// waitClustersActive waits until every named cluster has shown Active at consecutive polls for hold.
+func (r *RancherDay1) waitClustersActive(names []string, when string, hold time.Duration) {
 	var last string
+	var since time.Time
 	Eventually(func(g Gomega) {
 		states, err := r.api.ProvisioningClusterStates(context.Background())
 		g.Expect(err).NotTo(HaveOccurred())
 		pending := rancher.NotActive(states, names)
 		logChange(&last, "Waiting for the clusters to show Active "+when, strings.Join(pending, "; "))
-		g.Expect(pending).To(BeEmpty())
+		g.Expect(activeHeld(pending, &since, time.Now(), hold)).To(Succeed())
 	}, "15m", "15s").Should(Succeed(), "clusters not Active in the cluster list %s", when)
-	resources.LogLevel("info", "Clusters Active %s: %s", when, strings.Join(names, ", "))
+	resources.LogLevel("info", "Clusters Active %s for %s: %s", when, hold, strings.Join(names, ", "))
+}
+
+// activeHeld returns nil once no cluster has been pending for hold; any pending cluster restarts the hold.
+func activeHeld(pending []string, since *time.Time, now time.Time, hold time.Duration) error {
+	if len(pending) > 0 {
+		heldFor(since, false, now)
+		return fmt.Errorf("not Active: %s", strings.Join(pending, "; "))
+	}
+	if held := heldFor(since, true, now); held < hold {
+		return fmt.Errorf("Active for %s of %s", held.Round(time.Second), hold)
+	}
+
+	return nil
 }
 
 // PreRebootShot names the cluster list screenshot taken just before the host reboot.

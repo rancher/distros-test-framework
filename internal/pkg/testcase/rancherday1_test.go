@@ -266,6 +266,32 @@ func TestChartRepoRefreshDue(t *testing.T) {
 	}
 }
 
+// After the reboot the clusters showed Active, then Unavailable (archive 28): a flap must restart the hold.
+func TestActiveHeld(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 23, 0, 0, 0, time.UTC)
+	var since time.Time
+	steps := []struct {
+		at      time.Duration
+		pending []string
+		ok      bool
+	}{
+		{0, nil, false},
+		{time.Minute, []string{"day1-custom-1-35: unavailable (error=true transitioning=false) Context canceled"}, false},
+		{2 * time.Minute, nil, false},
+		{4 * time.Minute, nil, false},
+		{5 * time.Minute, nil, true},
+	}
+	for _, s := range steps {
+		if err := activeHeld(s.pending, &since, t0.Add(s.at), 3*time.Minute); (err == nil) != s.ok {
+			t.Fatalf("at %s: activeHeld = %v, want ok=%t", s.at, err, s.ok)
+		}
+	}
+	since = time.Time{}
+	if err := activeHeld(nil, &since, t0, 0); err != nil {
+		t.Fatalf("no hold must pass on the first Active poll: %v", err)
+	}
+}
+
 func TestHeldFor(t *testing.T) {
 	var since time.Time
 	t0 := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)
