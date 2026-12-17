@@ -150,8 +150,8 @@ func TestIngressProbeIPv6SSHSource(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if target != "[2001:db8::10]" {
-		t.Fatalf("expected bracketed IPv6 SSH target, got %q", target)
+	if target != "2001:db8::10" {
+		t.Fatalf("expected the bare IPv6 SSH target, got %q", target)
 	}
 }
 

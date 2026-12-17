@@ -298,7 +298,7 @@ func RunCommandOnNodeContext(ctx context.Context, cmd, ip string) (string, error
 	}
 
 	// A dedicated client, never the pooled one: closing it on cancel must not abort other callers.
-	conn, err := configureSSHContext(ctx, ip+":22")
+	conn, err := configureSSHContext(ctx, net.JoinHostPort(ip, "22"))
 	if err != nil {
 		return "", fmt.Errorf("failed to connect to host %s: %w", ip, err)
 	}

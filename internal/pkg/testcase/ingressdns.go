@@ -240,11 +240,6 @@ func ingressSource(cluster *driver.Cluster, fromBastion bool) (string, error) {
 			continue
 		}
 
-		// RunCommandOnNodeContext appends :22 to the host.
-		if addr.Is6() {
-			return resources.EncloseSqBraces(addr.String()), nil
-		}
-
 		return addr.String(), nil
 	}
 
