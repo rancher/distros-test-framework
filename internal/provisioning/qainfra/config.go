@@ -436,6 +436,11 @@ func buildClusterConfig(config *driver.InfraConfig) error {
 	config.Cluster.NumAgents = len(agentIPs)
 	config.Cluster.NumWinAgents = len(winAgentIPs)
 	config.Cluster.Status = "cluster created"
+	if dir := config.InfraProvisioner.RunDir; dir != "" {
+		config.Cluster.Aws.TrackedInstancesFile = extraInstancesPath(dir)
+	}
+	// The caller's InfraConfig is not the one provisioned, so the returned cluster carries the run ID.
+	config.Cluster.Aws.RunID = config.InfraProvisioner.RunID
 
 	if err := applyBastion(config, data); err != nil {
 		return err

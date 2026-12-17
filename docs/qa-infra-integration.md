@@ -131,7 +131,7 @@ ENV_PRODUCT=rke2                                            # rke2 or k3s
 INSTALL_VERSION=v1.35.0+rke2r1                              # baseline version to install
 INSTALL_CHANNEL=testing                                    # testing | latest | stable
 INSTALL_MODE=INSTALL_RKE2_VERSION                          # INSTALL_RKE2_VERSION | INSTALL_RKE2_COMMIT (k3s: INSTALL_K3S_*)
-INSTALL_METHOD=                                            # rke2: rpm | tar; blank = installer default (rpm on RHEL/SLES 16, tar elsewhere). Also read from install_method in vars.tfvars
+INSTALL_METHOD=                                            # rke2: rpm | tar; blank = installer default (rpm on RHEL/SLES 16, tar elsewhere). Also read from install_method in vars.tfvars. rpm with an ubuntu/debian NODE_OS is rejected before provisioning
 SERVER_FLAGS="write-kubeconfig-mode: 644\nselinux: true"   # \n-separated rke2/k3s config keys
 WORKER_FLAGS="selinux: true"
 DESTROY=false                                              # true tears the cluster down after the test

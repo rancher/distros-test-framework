@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
 	"github.com/rancher/distros-test-framework/internal/resources"
 )
 
@@ -25,7 +26,9 @@ const (
 	runIDMaxLen      = 60
 	runManifestName  = "run.json"
 	runDestroyScript = "destroy.sh"
-	manifestVersion  = 1
+	// runExtraInstances lists EC2 instances suites create outside tofu (one ID per line).
+	runExtraInstances = "extra-instances.txt"
+	manifestVersion   = 1
 
 	runStatusCreated       = "created"
 	runStatusApplying      = "applying"
@@ -131,6 +134,8 @@ func manifestPath(dir string) string { return filepath.Join(dir, runManifestName
 
 func destroyScriptPath(dir string) string { return filepath.Join(dir, runDestroyScript) }
 
+func extraInstancesPath(dir string) string { return filepath.Join(dir, runExtraInstances) }
+
 func writeManifest(dir string, m *runManifest) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("create run dir %s: %w", dir, err)
@@ -199,11 +204,24 @@ func writeDestroyScript(dir string, m *runManifest) error {
 	b.WriteString("MANIFEST=\"$RUN_DIR/" + runManifestName + "\"\n")
 	// The playbook's credentials file must not outlive an aborted run, whatever happens below.
 	b.WriteString("rm -f \"$RUN_DIR/" + airgapSecretsName + "\"\n")
+	// The run's own region: AWS_REGION may be unset or name another region, which reads as "already gone".
+	if m.Region != "" {
+		b.WriteString("set -- --region " + shellQuote(m.Region) + "\n")
+	} else {
+		b.WriteString("set --\nif [ -n \"${AWS_REGION:-}\" ]; then set -- --region \"$AWS_REGION\"; fi\n")
+	}
+	b.WriteString(extraInstancesCleanup)
+	b.WriteString(taggedInstancesCleanup(m.RunID))
+	leaked := "if [ \"$EXTRA_FAILED\" != 0 ]; then echo \"run " + m.RunID +
+		": instances created outside tofu were not all terminated; see above\"; exit 1; fi\n"
+	// A run can be marked destroyed while suite-created instances remain, so they are checked first.
 	b.WriteString("if grep -q '\"status\": \"" + runStatusDestroyed + "\"' \"$MANIFEST\"; then\n")
+	b.WriteString("  terminate_extra \"$@\"\n  terminate_tagged \"$@\"\n  " + leaked)
 	b.WriteString("  echo \"run " + m.RunID + " already destroyed\"; exit 0\nfi\n")
 	b.WriteString("if [ \"${FORCE:-0}\" != \"1\" ] && ! grep -q '\"destroy_policy\": true' \"$MANIFEST\"; then\n")
 	b.WriteString("  echo \"run " + m.RunID + " was kept on purpose (destroy=false); ")
 	b.WriteString("rerun with FORCE=1 to remove\"; exit 0\nfi\n")
+	b.WriteString("terminate_extra \"$@\"\n")
 	b.WriteString("cd " + shellQuote(m.TofuDir) + "\n")
 	b.WriteString("tofu workspace select " + shellQuote(m.Workspace) + "\n")
 	b.WriteString("tofu destroy -auto-approve")
@@ -211,6 +229,10 @@ func writeDestroyScript(dir string, m *runManifest) error {
 		b.WriteString(" " + shellQuote(a))
 	}
 	b.WriteString("\n")
+	// Rancher recreates node-driver machines while it runs, so tagged instances go once tofu removed it.
+	b.WriteString("terminate_tagged \"$@\"\n")
+	// A leaked extra instance must fail the cleanup, but only after tofu destroy has still run.
+	b.WriteString(leaked)
 	b.WriteString("sed -i.bak 's/\"status\": \"[a-z_]*\"/\"status\": \"" + runStatusDestroyed + "\"/' \"$MANIFEST\"")
 	b.WriteString(" && rm -f \"$MANIFEST.bak\"\n")
 	b.WriteString("echo \"run " + m.RunID + " destroyed\"\n")
@@ -222,10 +244,84 @@ func writeDestroyScript(dir string, m *runManifest) error {
 	return nil
 }
 
+// extraInstancesCleanup defines terminate_extra, which terminates the instances in extra-instances.txt
+// (created outside tofu) and empties the file once all are gone; args are the aws region options.
+const extraInstancesCleanup = `EXTRA="$RUN_DIR/` + runExtraInstances + `"
+EXTRA_FAILED=0
+terminate_extra() {
+if [ -s "$EXTRA" ]; then
+  grep -E '^i-[0-9a-f]+$' "$EXTRA" | sort -u > "$EXTRA.ids" || true
+  # Read from a file, not a pipe: a piped loop runs in a subshell and would lose EXTRA_FAILED.
+  while read -r id; do
+    if out=$(aws ec2 terminate-instances "$@" --instance-ids "$id" 2>&1); then
+      if aws ec2 wait instance-terminated "$@" --instance-ids "$id"; then
+        echo "terminated $id (created outside tofu)"
+      else
+        echo "instance $id did not reach terminated"; EXTRA_FAILED=1
+      fi
+    else
+      case "$out" in
+        *InvalidInstanceID.NotFound*) echo "instance $id already gone" ;;
+        *) echo "terminate $id failed: $out"; EXTRA_FAILED=1 ;;
+      esac
+    fi
+  done < "$EXTRA.ids"
+  rm -f "$EXTRA.ids"
+  if [ "$EXTRA_FAILED" = 0 ]; then : > "$EXTRA"; fi
+fi
+}
+`
+
+// taggedInstancesCleanup defines terminate_tagged: when the suite marked the run (Rancher node-driver
+// clusters), it terminates the live instances tagged driver.RunTagKey=runID; args are the aws region options.
+func taggedInstancesCleanup(runID string) string {
+	tag := driver.RunTagKey + "=" + runID
+
+	return `TAGGED_MARKER="$RUN_DIR/` + driver.TaggedInstancesMarker + `"
+terminate_tagged() {
+if [ -f "$TAGGED_MARKER" ]; then
+  if ids=$(aws ec2 describe-instances "$@" --filters ` + shellQuote("Name=tag:"+driver.RunTagKey+",Values="+runID) +
+		` 'Name=instance-state-name,Values=pending,running,stopping,stopped' \
+      --query 'Reservations[].Instances[].InstanceId' --output text 2>&1); then
+    for id in $ids; do
+      case "$id" in i-*) ;; *) continue ;; esac
+      if aws ec2 terminate-instances "$@" --instance-ids "$id" >/dev/null 2>&1 &&
+        aws ec2 wait instance-terminated "$@" --instance-ids "$id"; then
+        echo "terminated $id (tagged ` + tag + `)"
+      else
+        echo "instance $id tagged ` + tag + ` was not terminated"; EXTRA_FAILED=1
+      fi
+    done
+  else
+    echo "list instances tagged ` + tag + ` failed: $ids"; EXTRA_FAILED=1
+  fi
+fi
+}
+`
+}
+
 // shellQuote single-quotes a value for POSIX sh.
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
+
+// pendingExtraInstances returns the instance IDs still listed in the run's extra-instances.txt.
+func pendingExtraInstances(dir string) []string {
+	raw, err := os.ReadFile(extraInstancesPath(dir))
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, line := range strings.Fields(string(raw)) {
+		if instanceIDRE.MatchString(line) {
+			ids = append(ids, line)
+		}
+	}
+
+	return ids
+}
+
+var instanceIDRE = regexp.MustCompile(`^i-[0-9a-f]+$`)
 
 // logRunHandoff prints what an operator needs to recover or clean a run by hand.
 func logRunHandoff(dir string, m *runManifest) {

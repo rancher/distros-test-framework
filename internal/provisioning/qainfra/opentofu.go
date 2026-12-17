@@ -60,11 +60,17 @@ func executeOpenTofuOperations(config *driver.InfraConfig) error {
 // BEFORE apply, so a crash mid-apply still leaves a working cleanup path.
 func recordApplyIntent(config *driver.InfraConfig, varArgs []string) error {
 	dir := config.InfraProvisioner.RunDir
-	if err := updateManifestStatus(dir, runStatusApplying, varArgs); err != nil {
-		return err
-	}
 	m, err := readManifest(dir)
 	if err != nil {
+		return err
+	}
+	m.Status = runStatusApplying
+	if varArgs != nil {
+		m.ApplyArgs = varArgs
+	}
+	// The region is final once vars.tfvars is prepared; destroy.sh must target it, not the caller's env.
+	m.Region = config.Cluster.Aws.Region
+	if err := writeManifest(dir, m); err != nil {
 		return err
 	}
 

@@ -45,6 +45,11 @@ type AwsConfig struct {
 	AvailabilityZone string
 	SgId             string
 	Subnets          string
+	// TrackedInstancesFile lists instances created outside tofu, so the run's destroy.sh can
+	// terminate them even when the test process is killed before its own cleanup.
+	TrackedInstancesFile string
+	// RunID is the qainfra run's ID, the RunTagKey value on instances Rancher creates for the run.
+	RunID string
 	EC2
 }
 

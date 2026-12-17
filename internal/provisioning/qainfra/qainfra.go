@@ -21,6 +21,11 @@ func (*Provisioner) provisionInfrastructure(cfg *driver.InfraConfig) (*driver.Cl
 		return nil, fmt.Errorf("error loading qainfra cluster config: %w", err)
 	}
 
+	// Checked before any infrastructure exists: an impossible install would only fail in ansible.
+	if err := validateInstallMethod(infraCfg); err != nil {
+		return nil, err
+	}
+
 	pipeline := []ProvisioningStep{
 		setupDirectories,
 		writeRunManifest,
@@ -112,13 +117,29 @@ func (*Provisioner) destroyInfrastructure(product, module string) (string, error
 		return "", fmt.Errorf("tofu destroy failed for run %s: %w", runID, err)
 	}
 
-	m.Status = runStatusDestroyed
-	if err := writeManifest(dir, m); err != nil {
-		return "", err
-	}
-	resources.LogLevel("info", "Infrastructure destroyed successfully (run %s)", runID)
+	return "cluster destroyed", markDestroyed(dir, m)
+}
 
-	return "cluster destroyed", nil
+// markDestroyed records a successful tofu destroy; while instances created outside tofu remain,
+// the run stays destroying so destroy.sh still terminates them instead of treating it as done.
+func markDestroyed(dir string, m *runManifest) error {
+	ids := pendingExtraInstances(dir)
+	if len(ids) == 0 {
+		m.Status = runStatusDestroyed
+	}
+	if err := writeManifest(dir, m); err != nil {
+		return err
+	}
+	if len(ids) > 0 {
+		resources.LogLevel("warn", "run %s: tofu resources destroyed, but %d instances created outside tofu remain "+
+			"(%s); the run stays %q until sh %s terminates them", m.RunID, len(ids), strings.Join(ids, " "),
+			m.Status, destroyScriptPath(dir))
+
+		return nil
+	}
+	resources.LogLevel("info", "Infrastructure destroyed successfully (run %s)", m.RunID)
+
+	return nil
 }
 
 // workspaceStateExists reports whether tofu ever wrote state for the run's workspace.
