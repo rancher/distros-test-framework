@@ -143,6 +143,7 @@ func TestAgentDisabled(t *testing.T) {
 	cases := map[string]bool{
 		"":                        false,
 		"disable-agent: true":     true,
+		"disable-agent: on":       true,
 		"disable-agent: \"true\"": true,
 		"protect-kernel-defaults: true\ndisable-agent: true": true,
 		`protect-kernel-defaults: true\ndisable-agent: yes`:  true,
@@ -150,6 +151,12 @@ func TestAgentDisabled(t *testing.T) {
 		"disable-agent: \"false\"":                           false,
 		"--disable-agent":                                    true,
 		"--disable-agent=false":                              false,
+		"--disable-agent=true":                               true,
+		"disable-agent: true # control plane only":           true,
+		"disable-agent: \"true\" # control plane only":       true,
+		"disable-agent: false # keep agent":                  false,
+		"disable-agent: 'true # text'":                       false,
+		"note: |\n  disable-agent: true":                     false,
 		"# disable-agent mentioned in a comment":             false,
 	}
 	for flags, want := range cases {

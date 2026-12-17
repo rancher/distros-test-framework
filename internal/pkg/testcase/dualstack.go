@@ -1,8 +1,6 @@
 package testcase
 
 import (
-	"strings"
-
 	"github.com/rancher/distros-test-framework/internal/pkg/assert"
 	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
 	"github.com/rancher/distros-test-framework/internal/resources"
@@ -21,26 +19,16 @@ func TestIngressDualStack(cluster *driver.Cluster, deleteWorkload bool) {
 	err := resources.ManageWorkload("apply", "dualstack-ingress.yaml")
 	Expect(err).NotTo(HaveOccurred())
 
-	td := testData{
-		Namespace: "default",
-		Label:     "app=dualstack-ing",
-		Expected:  "dualstack-ing-ds",
+	assert.PodStatusRunning("default", "app=dualstack-ing")
+
+	probe := ingressProbe{
+		namespace: "default",
+		name:      "dualstack-ingress",
+		host:      "test1.com",
+		expected:  "dualstack-ing-ds",
+		dualStack: true,
 	}
-
-	assert.PodStatusRunning(td.Namespace, td.Label)
-
-	ingressIPs, err := resources.FetchIngressIP(td.Namespace)
-	Expect(err).NotTo(HaveOccurred(), "Ingress ip is not returned")
-
-	for _, ingressIP := range ingressIPs {
-		if strings.Contains(ingressIP, ":") {
-			ingressIP = resources.EncloseSqBraces(ingressIP)
-		}
-		err = assert.ValidateOnNode(cluster.Bastion.PublicIPv4Addr,
-			"curl -sL -H 'Host: test1.com' http://"+ingressIP+"/name.html",
-			td.Expected)
-		Expect(err).NotTo(HaveOccurred())
-	}
+	probe.verify(Default, cluster, resources.RunCommandOnNodeContext)
 
 	if deleteWorkload {
 		err = resources.ManageWorkload("delete", "dualstack-ingress.yaml")

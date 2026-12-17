@@ -34,14 +34,3 @@ func testCaseWrapper(t TestTemplate) {
 		testFunc(t.TestConfig.ApplyWorkload, t.TestConfig.DeleteWorkload)
 	}
 }
-
-// ConvertToTestCase converts the TestCaseFlag to testCase.
-func ConvertToTestCase(testCaseFlags []customflag.TestCaseFlag) []testCase {
-	var testCases []testCase
-	for _, tcf := range testCaseFlags {
-		tc := testCase(tcf)
-		testCases = append(testCases, tc)
-	}
-
-	return testCases
-}

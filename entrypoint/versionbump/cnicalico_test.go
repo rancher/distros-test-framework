@@ -78,7 +78,7 @@ var _ = Describe("Calico Version bump:", func() {
 	})
 
 	It("Verifies Ingress", func() {
-		testcase.TestIngress(true, true)
+		testcase.TestIngress(cluster, true, true)
 	})
 })
 

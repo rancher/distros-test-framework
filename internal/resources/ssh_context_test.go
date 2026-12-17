@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,5 +126,20 @@ func TestNewSessionContextBoundsUnansweredSessionOpen(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("session open outlived its context: %s", elapsed)
+	}
+}
+
+// A bare IPv6 node address must reach the dialer as [ip]:22, not as ip:22.
+func TestRunCommandOnNodeContextBracketsIPv6(t *testing.T) {
+	t.Setenv("PROVISIONER_MODULE", "legacy")
+	t.Setenv("access_key", writeTestKey(t))
+	t.Setenv("aws_user", "test")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := RunCommandOnNodeContext(ctx, "true", "2001:db8::1")
+	if err == nil || !strings.Contains(err.Error(), "[2001:db8::1]:22") {
+		t.Fatalf("expected a dial to [2001:db8::1]:22, got %v", err)
 	}
 }

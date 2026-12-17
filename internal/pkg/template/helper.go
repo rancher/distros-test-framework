@@ -1,6 +1,7 @@
 package template
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -13,16 +14,13 @@ import (
 	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
 )
 
-// upgradeVersion upgrades the product version.
-func upgradeVersion(cluster *driver.Cluster, template TestTemplate, k8sClient *k8s.Client, version string) error {
-	err := testcase.TestUpgradeClusterManual(cluster, k8sClient, version)
+func upgradeVersion(cluster *driver.Cluster, version string) error {
+	client, err := k8s.AddClient()
 	if err != nil {
-		return err
+		return fmt.Errorf("create Kubernetes client: %w", err)
 	}
 
-	updateExpectedValue(template)
-
-	return nil
+	return testcase.TestUpgradeClusterManual(cluster, client, version)
 }
 
 // updateExpectedValue updates the expected values getting the values from flag ExpectedValueUpgrade.
@@ -32,10 +30,7 @@ func updateExpectedValue(template TestTemplate) {
 	}
 }
 
-// executeTestCombination get a template and pass it to `processTestCombination`.
-//
-// to execute test combination on group of IPs.
-func executeTestCombination(template TestTemplate) error {
+func runVersionCommands(template TestTemplate) error {
 	currentVersion, err := currentProductVersion()
 	if err != nil {
 		return resources.ReturnLogError("failed to get current version: %w", err)
@@ -45,92 +40,104 @@ func executeTestCombination(template TestTemplate) error {
 	if ipsErr != nil {
 		return resources.ReturnLogError("failed to fetch node external IPs: %w", ipsErr)
 	}
-	processErr := processTestCombination(ips, currentVersion, &template)
-	if processErr != nil {
-		return resources.ReturnLogError("failed to process test combination: %w", processErr)
-	}
 
-	if template.TestConfig != nil {
-		testCaseWrapper(template)
+	return processTestCombination(ips, currentVersion, &template)
+}
+
+type clusterTestCase func(cluster *driver.Cluster, applyWorkload, deleteWorkload bool)
+
+const uninstallPolicy = "TestUninstallPolicy"
+
+// Keep these functions unbound so TestMain can check the names before it creates a cluster.
+var versionBumpCases = map[string]clusterTestCase{
+	"TestDaemonset":                    workloadOnly(testcase.TestDaemonset),
+	"TestDNSAccess":                    workloadOnly(testcase.TestDNSAccess),
+	"TestDnsAccess":                    workloadOnly(testcase.TestDNSAccess),
+	"TestServiceClusterIP":             workloadOnly(testcase.TestServiceClusterIP),
+	"TestServiceNodePort":              workloadOnly(testcase.TestServiceNodePort),
+	"TestServiceLoadBalancer":          workloadOnly(testcase.TestServiceLoadBalancer),
+	"TestIngress":                      testcase.TestIngress,
+	"TestLocalPathProvisionerStorage":  testcase.TestLocalPathProvisionerStorage,
+	"TestInternodeConnectivityMixedOS": testcase.TestInternodeConnectivityMixedOS,
+	"TestSelinuxEnabled":               clusterOnly(testcase.TestSelinuxEnabled),
+	"TestSelinux":                      clusterOnly(testcase.TestSelinux),
+	"TestSelinuxSpcT":                  clusterOnly(testcase.TestSelinuxSpcT),
+	"TestSelinuxContext":               clusterOnly(testcase.TestSelinuxContext),
+	"TestSelinuxEnforcement":           clusterOnly(testcase.TestSelinuxEnforcement),
+	"TestCertRotate":                   clusterOnly(testcase.TestCertRotate),
+	"TestRestartService":               clusterOnly(testcase.TestRestartService),
+	"TestClusterReset":                 clusterOnly(testcase.TestClusterReset),
+	"TestSonobuoyMixedOS": func(_ *driver.Cluster, _ bool, deleteWorkload bool) {
+		testcase.TestSonobuoyMixedOS(deleteWorkload, "0.57.2")
+	},
+	uninstallPolicy: func(cluster *driver.Cluster, _, _ bool) {
+		testcase.TestUninstallPolicy(cluster, true)
+	},
+	"TestIngressRoute": func(cluster *driver.Cluster, applyWorkload, deleteWorkload bool) {
+		testcase.TestIngressRoute(cluster, applyWorkload, deleteWorkload, "traefik.io/v1alpha1")
+	},
+	"TestSecretsEncryption": func(cluster *driver.Cluster, _, _ bool) {
+		testcase.TestSecretsEncryption(cluster, &customflag.ServiceFlag)
+	},
+}
+
+func workloadOnly(run testCase) clusterTestCase {
+	return func(_ *driver.Cluster, applyWorkload, deleteWorkload bool) {
+		run(applyWorkload, deleteWorkload)
+	}
+}
+
+func clusterOnly(run func(*driver.Cluster)) clusterTestCase {
+	return func(cluster *driver.Cluster, _, _ bool) {
+		run(cluster)
+	}
+}
+
+// ValidateTestCaseNames checks the parsed -testCase list against the available callbacks.
+func ValidateTestCaseNames(names []string) error {
+	return ValidateVersionBump(names, "")
+}
+
+// ValidateVersionBump rejects unknown tests and unsafe combinations before cluster setup.
+func ValidateVersionBump(names []string, installMode string) error {
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name != "" && versionBumpCases[name] == nil {
+			return fmt.Errorf("unknown -testCase %q", name)
+		}
+
+		if name == uninstallPolicy && installMode != "" {
+			return fmt.Errorf("run %s separately without -installVersionOrCommit to preserve the upgrade target", name)
+		}
 	}
 
 	return nil
 }
 
-// AddTestCases returns the test case based on the name to be used as customflag.
+// AddTestCases binds the requested callbacks to the initialized cluster in CLI order.
 func AddTestCases(cluster *driver.Cluster, names []string) ([]testCase, error) {
-	tcs := addTestCaseMap(cluster)
-	return processTestCaseNames(tcs, names)
-}
-
-// addTestCaseMap initializes and returns the map of test cases.
-//
-//nolint:revive // we want to keep the argument for visibility.
-func addTestCaseMap(cluster *driver.Cluster) map[string]testCase {
-	return map[string]testCase{
-		"TestDaemonset":        testcase.TestDaemonset,
-		"TestIngress":          testcase.TestIngress,
-		"TestDNSAccess":        testcase.TestDNSAccess,
-		"TestServiceClusterIP": testcase.TestServiceClusterIP,
-		"TestServiceNodePort":  testcase.TestServiceNodePort,
-		"TestLocalPathProvisionerStorage": func(applyWorkload, deleteWorkload bool) {
-			testcase.TestLocalPathProvisionerStorage(cluster, applyWorkload, deleteWorkload)
-		},
-		"TestServiceLoadBalancer": testcase.TestServiceLoadBalancer,
-		"TestInternodeConnectivityMixedOS": func(applyWorkload, deleteWorkload bool) {
-			testcase.TestInternodeConnectivityMixedOS(cluster, applyWorkload, deleteWorkload)
-		},
-		"TestSonobuoyMixedOS": func(applyWorkload, deleteWorkload bool) {
-			testcase.TestSonobuoyMixedOS(deleteWorkload, "0.57.2")
-		},
-		"TestSelinux": func(applyWorkload, deleteWorkload bool) {
-			testcase.TestSelinux(cluster)
-		},
-		"TestSelinuxSpcT": func(applyWorkload, deleteWorkload bool) {
-			testcase.TestSelinuxSpcT(cluster)
-		},
-		"TestUninstallPolicy": func(applyWorkload, deleteWorkload bool) {
-			testcase.TestUninstallPolicy(cluster, true)
-		},
-		"TestSelinuxContext": func(applyWorkload, deleteWorkload bool) {
-			testcase.TestSelinuxContext(cluster)
-		},
-		"TestIngressRoute": func(applyWorkload, deleteWorkload bool) {
-			testcase.TestIngressRoute(cluster, applyWorkload, deleteWorkload, "traefik.io/v1alpha1")
-		},
-		"TestCertRotate": func(applyWorkload, deleteWorkload bool) {
-			testcase.TestCertRotate(cluster)
-		},
-		"TestSecretsEncryption": func(applyWorkload, deleteWorkload bool) {
-			testcase.TestSecretsEncryption(cluster, &customflag.ServiceFlag)
-		},
-		"TestRestartService": func(applyWorkload, deleteWorkload bool) {
-			testcase.TestRestartService(cluster)
-		},
-		"TestClusterReset": func(applyWorkload, deleteWorkload bool) {
-			testcase.TestClusterReset(cluster)
-		},
+	if cluster == nil {
+		return nil, errors.New("cannot register version bump test cases before cluster setup")
 	}
-}
 
-// processTestCaseNames processes the test case names and returns the corresponding test cases.
-//
-//nolint:revive // we want to keep the argument for visibility.
-func processTestCaseNames(tcs map[string]testCase, names []string) ([]testCase, error) {
-	var testCases []testCase
+	if err := ValidateTestCaseNames(names); err != nil {
+		return nil, err
+	}
 
-	for _, name := range names {
-		name = strings.TrimSpace(name)
+	var callbacks []testCase
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
 		if name == "" {
-			testCases = append(testCases, func(applyWorkload, deleteWorkload bool) {})
-		} else if test, ok := tcs[name]; ok {
-			testCases = append(testCases, test)
-		} else {
-			return nil, resources.ReturnLogError("invalid test case name")
+			continue
 		}
+
+		run := versionBumpCases[name]
+		callbacks = append(callbacks, func(applyWorkload, deleteWorkload bool) {
+			run(cluster, applyWorkload, deleteWorkload)
+		})
 	}
 
-	return testCases, nil
+	return callbacks, nil
 }
 
 func currentProductVersion() (string, error) {

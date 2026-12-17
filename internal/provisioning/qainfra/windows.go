@@ -100,19 +100,19 @@ func stripHCLComments(src string) string {
 		c := src[i]
 		switch {
 		case inStr:
-			clean.WriteByte(c)
+			_ = clean.WriteByte(c)
 			if c == '\\' && i+1 < len(src) {
 				i++
-				clean.WriteByte(src[i])
+				_ = clean.WriteByte(src[i])
 			} else if c == '"' {
 				inStr = false
 			}
 		case c == '"':
 			inStr = true
-			clean.WriteByte(c)
+			_ = clean.WriteByte(c)
 		case c == '#' || strings.HasPrefix(src[i:], "//"):
 			i += strings.IndexByte(src[i:]+"\n", '\n') - 1
-			clean.WriteByte('\n')
+			_ = clean.WriteByte('\n')
 		case strings.HasPrefix(src[i:], "/*"):
 			end := strings.Index(src[i+2:], "*/")
 			if end < 0 {
@@ -120,7 +120,7 @@ func stripHCLComments(src string) string {
 			}
 			i += end + 3
 		default:
-			clean.WriteByte(c)
+			_ = clean.WriteByte(c)
 		}
 	}
 

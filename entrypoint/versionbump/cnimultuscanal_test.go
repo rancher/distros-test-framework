@@ -84,7 +84,7 @@ var _ = Describe("Multus + canal Version bump:", func() {
 	})
 
 	It("Verifies Ingress", func() {
-		testcase.TestIngress(true, true)
+		testcase.TestIngress(cluster, true, true)
 	})
 })
 

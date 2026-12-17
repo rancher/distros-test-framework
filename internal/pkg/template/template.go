@@ -1,11 +1,11 @@
 package template
 
 import (
+	"fmt"
 	"strings"
 
 	. "github.com/onsi/gomega"
 	"github.com/rancher/distros-test-framework/internal/pkg/customflag"
-	"github.com/rancher/distros-test-framework/internal/pkg/k8s"
 	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
 	"github.com/rancher/distros-test-framework/internal/resources"
 )
@@ -20,21 +20,34 @@ func Template(cluster *driver.Cluster, template TestTemplate) {
 		Expect(err).NotTo(HaveOccurred())
 	}
 
-	err := executeTestCombination(template)
-	Expect(err).NotTo(HaveOccurred(), "error validating test template: %w", err)
+	err := runVersionChecks(template, runVersionCommands, func() error {
+		return upgradeVersion(cluster, template.InstallMode)
+	})
+	Expect(err).NotTo(HaveOccurred())
+}
 
-	k8sClient, err := k8s.AddClient()
-	Expect(err).NotTo(HaveOccurred(), "error adding k8s: %w", err)
-
-	if template.InstallMode != "" {
-		upgErr := upgradeVersion(cluster, template, k8sClient, template.InstallMode)
-		Expect(upgErr).NotTo(HaveOccurred(), "error upgrading version: %w", upgErr)
-
-		err = executeTestCombination(template)
-		Expect(err).NotTo(HaveOccurred(), "error validating test template: %w", err)
+func runVersionChecks(template TestTemplate, commands func(TestTemplate) error, upgrade func() error) error {
+	check := func() error {
+		if err := commands(template); err != nil {
+			return fmt.Errorf("validate version bump commands: %w", err)
+		}
 
 		if template.TestConfig != nil {
 			testCaseWrapper(template)
 		}
+
+		return nil
 	}
+
+	if err := check(); err != nil || template.InstallMode == "" {
+		return err
+	}
+
+	if err := upgrade(); err != nil {
+		return fmt.Errorf("upgrade to %s: %w", template.InstallMode, err)
+	}
+
+	updateExpectedValue(template)
+
+	return check()
 }
