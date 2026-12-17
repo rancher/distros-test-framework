@@ -1,0 +1,19 @@
+id: "bump-aws-throttled"
+suite: "bump"
+description: "A bump job hits EC2 API rate limits while provisioning"
+tags: ["bump", "transient", "aws"]
+log: "../../logs/bump-aws-throttled.log"
+job:
+  name: "rke2-version-bump_qainfra"
+  path: "distros_qa/rke2-tests/rke2-version-bump_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "rerun"
+  buckets: ["INFRA"]
+  cause: "the EC2 API answered Throttling: Rate exceeded while tofu created the nodes for the bump check; transient, a rerun should pass"
+  excerpt_contains: ["Rate exceeded"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "synthetic fixture"

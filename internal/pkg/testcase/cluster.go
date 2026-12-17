@@ -2,6 +2,7 @@ package testcase
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	. "github.com/onsi/gomega"
@@ -12,8 +13,10 @@ import (
 
 func TestBuildCluster(cluster *driver.Cluster) {
 	Expect(cluster.Status).To(Equal("cluster created"))
-	Expect(resources.KubeConfigFile).ShouldNot(BeEmpty())
 	Expect(cluster.ServerIPs).ShouldNot(BeEmpty())
+
+	_, readErr := os.ReadFile(resources.KubeConfigFile)
+	Expect(readErr).NotTo(HaveOccurred(), "kubeconfig must be readable")
 
 	if strings.Contains(cluster.Config.DataStore, "etcd") {
 		resources.LogLevel("info", "\nBackend: %v\n", cluster.Config.DataStore)
@@ -27,14 +30,6 @@ func TestBuildCluster(cluster *driver.Cluster) {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res).Should(ContainSubstring(cluster.Config.ExternalDbEndpoint))
 	}
-
-	resources.LogLevel("info", "KUBECONFIG: ")
-	err := resources.PrintFileContents(resources.KubeConfigFile)
-	Expect(err).NotTo(HaveOccurred())
-
-	resources.LogLevel("info", "BASE64 ENCODED KUBECONFIG:")
-	err = resources.PrintBase64Encoded(resources.KubeConfigFile)
-	Expect(err).NotTo(HaveOccurred())
 
 	if cluster.Bastion.PublicIPv4Addr != "" {
 		resources.LogLevel("info", "Bastion Node IP: %v", cluster.Bastion.PublicIPv4Addr)

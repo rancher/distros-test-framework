@@ -1,0 +1,19 @@
+id: "aws-capacity"
+suite: "decision"
+description: "AWS had no capacity for the instance type while tofu created the nodes"
+tags: ["transient", "aws", "canary"]
+log: "../../logs/aws-capacity.log"
+job:
+  name: "rke2_validate_qainfra"
+  path: "distros_qa/rke2-tests/rke2_validate_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "rerun"
+  buckets: ["INFRA"]
+  cause: "EC2 InsufficientInstanceCapacity for t3a.xlarge in us-east-2c while tofu created the master nodes; a plain rerun should get capacity"
+  excerpt_contains: ["InsufficientInstanceCapacity"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "synthetic fixture"

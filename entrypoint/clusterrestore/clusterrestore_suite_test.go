@@ -59,8 +59,29 @@ func TestClusterResetRestoreSuite(t *testing.T) {
 	RunSpecs(t, "Cluster Reset Restore Test Suite")
 }
 
-var _ = AfterSuite(entrypoint.AfterSuite(
-	&cluster, &infraConfig, &reportSummary, &reportErr))
+var _ = AfterSuite(func() {
+	// Deferred so the fresh server is terminated even when the Tofu destroy assertion fails.
+	defer deleteFreshServer()
+
+	entrypoint.AfterSuite(&cluster, &infraConfig, &reportSummary, &reportErr)()
+})
+
+// deleteFreshServer terminates the restore server, which is created through the AWS SDK outside the Tofu state.
+func deleteFreshServer() {
+	if !flags.Destroy {
+		return
+	}
+
+	ids := aws.TrackedInstanceIDs()
+	if len(ids) == 0 {
+		return
+	}
+
+	deleteErr := awsClient.DeleteInstances(ids...)
+	if deleteErr != nil {
+		resources.LogLevel("error", "terminate restore server %v: %v", ids, deleteErr)
+	}
+}
 
 var _ = ReportAfterSuite("Cluster Reset Restore Test Suite",
 	entrypoint.ReportAfterSuite(&cluster, &reportSummary))

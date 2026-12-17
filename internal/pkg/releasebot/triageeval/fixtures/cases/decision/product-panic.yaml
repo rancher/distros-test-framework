@@ -1,0 +1,19 @@
+id: "product-panic"
+suite: "decision"
+description: "rke2-server panics in a controller and the node never gets Ready"
+tags: ["product", "canary"]
+log: "../../logs/product-panic.log"
+job:
+  name: "rke2_validate_qainfra"
+  path: "distros_qa/rke2-tests/rke2_validate_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "ask"
+  buckets: ["PRODUCT"]
+  cause: "rke2-server panics with a nil pointer dereference in the cisnetworkpolicy controller (SIGSEGV), so the node stays NotReady; a product bug"
+  excerpt_contains: ["nil pointer dereference"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "synthetic fixture"

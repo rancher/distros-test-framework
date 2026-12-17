@@ -1,0 +1,6 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] tofu apply -auto-approve
+[2026-12-11T20:14:07.000Z] Error: creating EC2 Instance: operation error EC2: RunInstances, https response error StatusCode: 400, api error Throttling: Rate exceeded
+[2026-12-11T20:14:07.000Z]   with module.cluster.aws_instance.master[0],
+[2026-12-11T20:14:07.000Z] time="2026-12-11T20:14:07Z" level=error msg="error provisioning infrastructure: tofu apply: exit status 1"
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

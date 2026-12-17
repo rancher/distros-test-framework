@@ -1,0 +1,250 @@
+#!/bin/sh
+# rb: the captain's release bot on the pinned ~/releasebot/current, its env read by the captain-setup
+# skill's credentials.py (docs/releasebot-runbook.md); install -m 0755 ops/releasebot/rb ~/.local/bin/rb
+set -eu
+
+D=${RELEASEBOT_PIN:-$HOME/releasebot/current}
+CREDENTIALS=${RELEASEBOT_CREDENTIALS:-$HOME/.config/releasebot/credentials.py}
+DTF=${RELEASEBOT_DTF_DIR:-$HOME/suse/distros-test-framework}
+
+usage() {
+	cat >&2 <<'EOF'
+usage: rb dry-run <rc-tag>... [baler] [filters]      the release plan: triggers nothing
+       rb run <rc-tag>... [baler] [filters]          run the release
+       filters: --skip-phase 5 or k3s:5; --skip-job <matrix-job-name>
+                Repeat a filter or separate its values with commas.
+       rb commits [<month>]                          the month's release cycle (default: this one, or
+                                                     2026-11, 11, nov): each open issue's status and
+                                                     PRs, its backports and their PRs; reads GitHub only
+       rb commits <rc-tag>...                        every change since the previous GA has an issue in
+                                                     To Test or Done (Qase K3SRKE2-177); reads GitHub only
+       rb resume                                     carry on a paused or stopped release run
+       rb bumps-dry-run [k3s|rke2] [accept=<n,...>]  the bump plan: triggers nothing
+       rb bumps [k3s|rke2] [accept=<n,...>]          validate the bump issues (accept=: backports whose
+                                                     PR changes more than versions, on your word)
+       rb resume-bumps                               carry on a paused bump run
+       rb post <bump-md> [close]                     post a bump MD on its issues (and close them)
+       rb pin <dtf-ref>                              pin that DTF commit once its triage evals pass (RB_SKIP_EVAL=1
+                                                     skips them) and use it from now on
+       rb dtf-ref <branch|"">                        the DTF branch every job runs ("" back to the matrix's)
+EOF
+	exit 64
+}
+
+need_credentials() {
+	if [ ! -f "$CREDENTIALS" ]; then
+		echo "rb: no $CREDENTIALS: link the captain-setup skill's bin/credentials.py there (runbook, step 1)" >&2
+		exit 2
+	fi
+}
+
+# with_credentials runs the pinned bot with the env file's values as credentials.py reads them: an
+# owner-only file, known keys only, never run as shell, and inherited credentials dropped.
+with_credentials() {
+	need_credentials
+	if [ ! -x "$D/releasebot" ]; then
+		echo "rb: no pinned release at $D: run rb pin <dtf-ref> first" >&2
+		exit 2
+	fi
+
+	exec python3 -I "$CREDENTIALS" run -- "$@"
+}
+
+# awake keeps a Mac awake (caffeinate) while builds run.
+awake() {
+	if command -v caffeinate >/dev/null 2>&1; then
+		with_credentials caffeinate -i "$@"
+	fi
+
+	with_credentials "$@"
+}
+
+# warn_dtf_ref: every run uses the matrix's branch unless the env file names another (rb dtf-ref).
+warn_dtf_ref() {
+	if grep -Eq "^RELEASEBOT_DTF_REF=['\"]?[A-Za-z0-9]" "${RELEASEBOT_ENV_FILE:-$HOME/.config/releasebot/releasebot.env}" 2>/dev/null; then
+		echo "rb: the env file sets RELEASEBOT_DTF_REF: every job runs from that branch (rb dtf-ref \"\" clears it)" >&2
+	fi
+}
+
+pin() {
+	sha=$(git -C "$DTF" rev-parse --verify "$1^{commit}")
+	dir=$HOME/releasebot/$(printf %.7s "$sha")
+	if [ ! -d "$dir" ]; then
+		build_pin "$sha" "$dir"
+	fi
+
+	"$dir/releasebot" -validate -matrix "$dir/matrix.yaml"
+	eval_pin "$dir" || exit 1
+	ln -sfn "$dir" "$HOME/releasebot/current"
+	echo "rb: pinned $sha in $dir; rb uses it from now on"
+}
+
+# build_pin builds the commit in a worktree under a directory of its own and moves the folder in place
+# only once every step passed; on any failure it removes only what it created.
+build_pin() {
+	tmp='' work='' tree=''
+	trap cleanup_pin EXIT
+	mkdir -p "$HOME/releasebot"
+	tmp=$(mktemp -d "$HOME/releasebot/.pin.XXXXXX")
+	work=$(mktemp -d "${TMPDIR:-/tmp}/releasebot-pin.XXXXXX")
+
+	for file in config/releasebot/matrix.yaml config/releasebot/bumps.yaml ops/releasebot/triage-skill.sha256; do
+		git -C "$DTF" show "$1:$file" >"$tmp/${file##*/}"
+	done
+	git -C "$DTF" worktree add --detach "$work/dtf" "$1" >/dev/null
+	tree=$work/dtf
+	(cd "$tree" && go build -o "$tmp/releasebot" ./cmd/releasebot)
+	if [ -d "$tree/cmd/releasebot-eval" ]; then
+		(cd "$tree" && go build -o "$tmp/releasebot-eval" ./cmd/releasebot-eval)
+	fi
+
+	"$tmp/releasebot" -validate -matrix "$tmp/matrix.yaml"
+	chmod a-w "$tmp"/*
+	mv "$tmp" "$2"
+}
+
+# eval_pin runs the triage evals (docs/releasebot-evals.md) on a new pin before rb switches to it, against
+# the current pin's report; a pin that passed once is not evaluated again. RB_SKIP_EVAL=1 pins without them.
+eval_pin() {
+	if [ ! -x "$1/releasebot-eval" ]; then
+		echo "rb: $1 predates the triage evals: pinning without them" >&2
+		return 0
+	fi
+	if [ -f "$1/eval/passed" ]; then
+		return 0
+	fi
+	if [ "${RB_SKIP_EVAL:-}" = 1 ]; then
+		echo "rb: RB_SKIP_EVAL=1: pinning without the triage evals" >&2
+		return 0
+	fi
+
+	need_credentials
+	baseline='' previous=$(readlink "$HOME/releasebot/current" || true)
+	if [ -n "$previous" ] && [ "$previous" != "$1" ] && [ -f "$previous/eval/report.json" ]; then
+		baseline=$previous/eval/report.json
+	fi
+	# each attempt gets its own run directory (a run never overwrites one); a pass is copied up for the next pin.
+	# pin calls this from an || list, where sh ignores set -e: every step checks its own status.
+	mkdir -p "$1/eval" || return 1
+	out=$(mktemp -d "$1/eval/run.XXXXXX") || return 1
+	echo "rb: triage evals on the new pin: 18 cases x 3 trials and the judge, about \$4 and 10 minutes" >&2
+	if ! python3 -I "$CREDENTIALS" run -- "$1/releasebot-eval" run -fixtures -trials 3 -judge \
+		-triage-manifest "$1/triage-skill.sha256" -out "$out" ${baseline:+-baseline "$baseline"}; then
+		echo "rb: the triage evals failed (report: $out/report.md): not pinned; RB_SKIP_EVAL=1 pins anyway" >&2
+		return 1
+	fi
+	cp "$out/report.json" "$1/eval/report.json" || return 1
+	touch "$1/eval/passed" || return 1
+}
+
+cleanup_pin() {
+	if [ -n "$tree" ]; then
+		git -C "$DTF" worktree remove --force "$tree" || true
+	fi
+	rm -rf "$tmp" "$work"
+}
+
+release_args() {
+	message='' phases='' jobs=''
+	while [ "$#" -gt 0 ]; do
+		arg=$1
+		shift
+		case "$arg" in
+		--skip-phase | --skip-job)
+			[ "$#" -gt 0 ] || usage
+			value=$1
+			shift
+			;;
+		--skip-phase=* | --skip-job=*)
+			value=${arg#*=}
+			arg=${arg%%=*}
+			;;
+		-*) usage ;;
+		*) message="${message:+$message }$arg"; continue ;;
+		esac
+		case "$value" in '' | -*) usage ;; esac
+		case "$arg" in
+		--skip-phase) phases="${phases:+$phases,}$value" ;;
+		--skip-job) jobs="${jobs:+$jobs,}$value" ;;
+		esac
+	done
+	[ -n "$message" ] || usage
+}
+
+cmd=${1:-}
+if [ $# -gt 0 ]; then
+	shift
+fi
+
+case "$cmd" in
+dry-run | run)
+	release_args "$@"
+	set -- ${phases:+-skip-phase "$phases"} ${jobs:+-skip-job "$jobs"}
+	warn_dtf_ref
+	if [ "$cmd" = dry-run ]; then
+		with_credentials "$D/releasebot" -message "$message" -matrix "$D/matrix.yaml" "$@"
+	fi
+	awake "$D/releasebot" -message "$message" -dry-run=false -matrix "$D/matrix.yaml" \
+		-triage-local -triage-manifest "$D/triage-skill.sha256" "$@"
+	;;
+commits)
+	with_credentials "$D/releasebot" -commit-issues -message "$*"
+	;;
+resume)
+	[ $# -eq 0 ] || usage
+	warn_dtf_ref
+	awake "$D/releasebot" -resume -dry-run=false -matrix "$D/matrix.yaml" \
+		-triage-local -triage-manifest "$D/triage-skill.sha256"
+	;;
+bumps-dry-run | bumps)
+	product='' accept=''
+	for arg in "$@"; do
+		case "$arg" in
+		k3s | rke2) product=$arg ;;
+		accept=[0-9]*) accept=${arg#accept=} ;;
+		*) usage ;;
+		esac
+	done
+	case "$accept" in
+	*[!0-9,]* | *,) usage ;;
+	esac
+	warn_dtf_ref
+	if [ "$cmd" = bumps-dry-run ]; then
+		with_credentials "$D/releasebot" -bumps -matrix "$D/matrix.yaml" -bumps-config "$D/bumps.yaml" \
+			${product:+-bumps-product "$product"} ${accept:+-bumps-accept "$accept"}
+	fi
+	awake "$D/releasebot" -bumps -dry-run=false -poll 30s -matrix "$D/matrix.yaml" -bumps-config "$D/bumps.yaml" \
+		${product:+-bumps-product "$product"} ${accept:+-bumps-accept "$accept"} \
+		-triage-local -triage-manifest "$D/triage-skill.sha256"
+	;;
+resume-bumps)
+	warn_dtf_ref
+	awake "$D/releasebot" -bumps -resume -dry-run=false -poll 30s -matrix "$D/matrix.yaml" \
+		-bumps-config "$D/bumps.yaml" -triage-local -triage-manifest "$D/triage-skill.sha256"
+	;;
+post)
+	case "${2:-}" in
+	"") close='' ;;
+	close) close=-bumps-close ;;
+	*) usage ;;
+	esac
+	if [ $# -eq 0 ]; then
+		usage
+	fi
+	with_credentials "$D/releasebot" -bumps-post "$1" $close
+	;;
+pin)
+	if [ $# -ne 1 ]; then
+		usage
+	fi
+	pin "$1"
+	;;
+dtf-ref)
+	if [ $# -ne 1 ]; then
+		usage
+	fi
+	need_credentials
+	exec python3 -I "$CREDENTIALS" dtf-ref "$1"
+	;;
+*) usage ;;
+esac

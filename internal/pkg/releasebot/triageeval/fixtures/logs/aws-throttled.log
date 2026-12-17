@@ -1,0 +1,7 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] tofu apply -auto-approve
+[2026-12-11T20:14:07.000Z] module.cluster.aws_instance.worker[2]: Still creating... [40s elapsed]
+[2026-12-11T20:14:07.000Z] Error: reading EC2 Instance (i-0a1b2c3d4e5f60718): RequestLimitExceeded: Request limit exceeded.
+[2026-12-11T20:14:07.000Z]   with module.cluster.aws_instance.worker[2],
+[2026-12-11T20:14:07.000Z] time="2026-12-11T20:14:07Z" level=error msg="error provisioning infrastructure: tofu apply: exit status 1"
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

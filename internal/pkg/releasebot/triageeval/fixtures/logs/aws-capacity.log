@@ -1,0 +1,11 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Configure and Build)
+[2026-12-11T20:14:07.000Z] Successfully built 3f2a1b9c0d4e
+[2026-12-11T20:14:07.000Z] [Pipeline] }
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] tofu apply -auto-approve
+[2026-12-11T20:14:07.000Z] module.cluster.aws_instance.master[0]: Creating...
+[2026-12-11T20:14:07.000Z] Error: creating EC2 Instance: InsufficientInstanceCapacity: We currently do not have sufficient t3a.xlarge capacity in the Availability Zone you requested (us-east-2c).
+[2026-12-11T20:14:07.000Z]   with module.cluster.aws_instance.master[1],
+[2026-12-11T20:14:07.000Z]   on main.tf line 41, in resource "aws_instance" "master":
+[2026-12-11T20:14:07.000Z] time="2026-12-11T20:14:07Z" level=error msg="error provisioning infrastructure: tofu apply: exit status 1"
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

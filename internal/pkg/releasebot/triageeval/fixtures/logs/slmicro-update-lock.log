@@ -1,0 +1,7 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] TASK [rke2 : Install rke2 RPM] ****************************************************
+[2026-12-11T20:14:07.000Z] fatal: [master-0]: FAILED! => {"changed": false, "msg": "transactional-update: another instance of transactional-update is running (lock held by PID 3817, started by transactional-update.timer)", "rc": 1}
+[2026-12-11T20:14:07.000Z] PLAY RECAP *********************************************************************
+[2026-12-11T20:14:07.000Z] master-0 : ok=14 changed=6 unreachable=0 failed=1 skipped=3
+[2026-12-11T20:14:07.000Z] time="2026-12-11T20:40:52Z" level=error msg="error provisioning infrastructure: ansible-playbook: exit status 2"
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

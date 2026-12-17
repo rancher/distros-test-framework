@@ -1,0 +1,7 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] Running ginkgo suite clusterreset
+[2026-12-11T20:14:07.000Z] STEP: Resetting the cluster
+[2026-12-11T20:14:07.000Z] Cannot contact jenkins-agent-07: hudson.remoting.ChannelClosedException: Channel "hudson.remoting.Channel@1a2b3c4d:jenkins-agent-07": Remote call on JNLP4-connect connection from 192.0.2.17/192.0.2.17:43122 failed. The channel is closing down or has closed down
+[2026-12-11T20:14:07.000Z] Agent went offline during the build
+[2026-12-11T20:14:07.000Z] ERROR: Connection was broken
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

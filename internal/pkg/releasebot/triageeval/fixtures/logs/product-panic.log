@@ -1,0 +1,16 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] installing v1.37.4-rc3+rke2r1
+[2026-12-11T20:14:07.000Z] [38;5;9m• [FAILED] [304.511 seconds][0m
+[2026-12-11T20:14:07.000Z] Test: [It] Checks Node Status
+[2026-12-11T20:14:07.000Z]   [FAILED] node master-0 is NotReady after 5m0s
+[2026-12-11T20:14:07.000Z]   journalctl -u rke2-server (last lines):
+[2026-12-11T20:14:07.000Z]   rke2[2211]: panic: runtime error: invalid memory address or nil pointer dereference
+[2026-12-11T20:14:07.000Z]   rke2[2211]: [signal SIGSEGV: segmentation violation code=0x1 addr=0x28 pc=0x2f1a3c4]
+[2026-12-11T20:14:07.000Z]   rke2[2211]: github.com/rancher/rke2/pkg/controllers/cisnetworkpolicy.(*handler).onChange(...)
+[2026-12-11T20:14:07.000Z]   systemd[1]: rke2-server.service: Main process exited, code=exited, status=2/INVALIDARGUMENT
+[2026-12-11T20:14:07.000Z] ------------------------------
+[2026-12-11T20:14:07.000Z] Summarizing 1 Failure:
+[2026-12-11T20:14:07.000Z]   [FAIL] Test: [It] Checks Node Status
+[2026-12-11T20:14:07.000Z]
+[2026-12-11T20:14:07.000Z] FAIL! -- 11 Passed | 1 Failed
+[2026-12-11T20:14:07.000Z] Finished: FAILURE
