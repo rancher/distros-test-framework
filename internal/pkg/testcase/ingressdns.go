@@ -183,18 +183,18 @@ func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster, run i
 	}
 
 	for _, ip := range targets.ips {
+		addr, parseErr := netip.ParseAddr(ip)
+		if parseErr != nil {
+			return fmt.Errorf("parse ingress IP %q: %w", ip, parseErr)
+		}
+
 		fromBastion := checkExternal && !slices.Contains(serviceIPs, ip)
 		source, sourceErr := ingressSource(cluster, fromBastion)
 		if sourceErr != nil {
 			return sourceErr
 		}
 
-		cmd, cmdErr := p.curlCommand(ip)
-		if cmdErr != nil {
-			return cmdErr
-		}
-
-		result, runErr := run(ctx, cmd, source)
+		result, runErr := run(ctx, p.curlCommand(addr), source)
 		if runErr != nil {
 			return fmt.Errorf("probe ingress at %s: %w", ip, runErr)
 		}
@@ -265,16 +265,11 @@ func (p *ingressProbe) checkResponse(ip, result string) error {
 	return nil
 }
 
-func (p *ingressProbe) curlCommand(ip string) (string, error) {
-	addr, err := netip.ParseAddr(ip)
-	if err != nil {
-		return "", fmt.Errorf("parse ingress IP: %w", err)
-	}
-
+func (p *ingressProbe) curlCommand(addr netip.Addr) string {
 	url := "http://" + netip.AddrPortFrom(addr, 80).String() + "/name.html"
 
 	return `curl -qsS --noproxy '*' --connect-timeout 5 --max-time 10 -w '\n%{http_code}' -H ` +
-		resources.ShellQuote("Host: "+p.host) + " " + resources.ShellQuote(url), nil
+		resources.ShellQuote("Host: "+p.host) + " " + resources.ShellQuote(url)
 }
 
 func TestDNSAccess(applyWorkload, deleteWorkload bool) {

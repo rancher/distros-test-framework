@@ -90,7 +90,6 @@ func TestVersionBumpCallbackNames(t *testing.T) {
 }
 
 func TestVersionBumpRejectsUnknownName(t *testing.T) {
-	t.Setenv("TEST_CASE", "TestIngress")
 	names := []string{"TestIngress", " TestUnknown "}
 	if err := ValidateTestCaseNames(names); err == nil || !strings.Contains(err.Error(), "TestUnknown") {
 		t.Fatalf("expected preflight to reject the unknown CLI name, got %v", err)
