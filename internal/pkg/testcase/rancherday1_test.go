@@ -229,6 +229,36 @@ func TestRunningHelmOperations(t *testing.T) {
 	}
 }
 
+// Archive 29: fleet was left pending-install by Rancher's start, so the pre-reboot wait records it and goes on,
+// and only a release stuck after the reboot is fatal.
+func TestStuckTracker(t *testing.T) {
+	t0 := time.Date(2026, 12, 17, 19, 40, 0, 0, time.UTC)
+	fleet := "cattle-fleet-system/fleet=pending-install@110.0.4+up0.16.4"
+	turtles := "cattle-turtles-system/rancher-turtles=pending-upgrade@110.0.4+up0.27.4"
+
+	before := stuckTracker{tolerate: true}
+	for _, at := range []time.Duration{0, 3 * time.Minute, 5 * time.Minute} {
+		rest, fatal := before.observe([]string{fleet}, nil, t0.Add(at), "before")
+		if fatal != nil || !slices.Equal(rest, []string{fleet}) || before.known != nil {
+			t.Fatalf("at %s within the grace: rest=%q fatal=%q known=%q", at, rest, fatal, before.known)
+		}
+	}
+	rest, fatal := before.observe([]string{fleet}, nil, t0.Add(6*time.Minute), "before")
+	if fatal != nil || len(rest) != 0 || !slices.Equal(before.known, []string{fleet}) {
+		t.Fatalf("past the grace: rest=%q fatal=%q known=%q", rest, fatal, before.known)
+	}
+
+	after := stuckTracker{known: before.known}
+	if rest, fatal = after.observe([]string{fleet}, nil, t0, "after"); len(rest) != 0 || fatal != nil {
+		t.Fatalf("a release stuck before the reboot must not block the check after it: %q %q", rest, fatal)
+	}
+	after.observe([]string{fleet, turtles}, nil, t0, "after")
+	_, fatal = after.observe([]string{fleet, turtles}, nil, t0.Add(6*time.Minute), "after")
+	if !slices.Equal(fatal, []string{turtles}) {
+		t.Fatalf("a release stuck after the reboot must fail the check, got %q", fatal)
+	}
+}
+
 func TestStuckReleases(t *testing.T) {
 	unsettled := []string{
 		"cattle-fleet-system/fleet=pending-upgrade@111.0.1+up0.17.0",
@@ -244,7 +274,6 @@ func TestStuckReleases(t *testing.T) {
 	}
 }
 
-// The pre-reboot wait needs the charts idle for a whole period: a chart upgrade in between restarts the clock.
 // An unindexed rancher-charts repo is refreshed after chartRepoStall, then at most once per stall (archive 27).
 func TestChartRepoRefreshDue(t *testing.T) {
 	t0 := time.Date(2026, 12, 16, 22, 50, 0, 0, time.UTC)
@@ -292,6 +321,7 @@ func TestActiveHeld(t *testing.T) {
 	}
 }
 
+// The pre-reboot wait needs the charts idle for a whole period: a chart upgrade in between restarts the clock.
 func TestHeldFor(t *testing.T) {
 	var since time.Time
 	t0 := time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)

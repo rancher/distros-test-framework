@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -161,7 +162,7 @@ func (r *RancherDay1) RebootHost() {
 	}
 	r.requireAPI()
 	// Rancher never retries a chart a reboot leaves pending-*, so reboot only after its charts are idle.
-	waitRancherIdle("before the host reboot", rebootQuiet, "30m")
+	stuck := waitRancherIdle("before the host reboot", rebootQuiet, "30m", true, nil)
 	downstream := r.readyDownstream("before the host reboot")
 	// Record every cluster's final state before the reboot changes anything, to compare with the one after.
 	r.shootClustersActive(downstream, "before the host reboot", 0, PreRebootShot)
@@ -204,7 +205,7 @@ func (r *RancherDay1) RebootHost() {
 	waitDeployment("rancher", "15m")
 	waitRancherWebhook()
 	waitCattleDeployments("15m")
-	waitRancherIdle("after the host reboot", 0, "15m")
+	waitRancherIdle("after the host reboot", 0, "15m", false, stuck)
 	waitDownstreamReady(downstream, "after the host reboot")
 	Eventually(func() error {
 		_, err := r.api.ChannelReleases(context.Background(), r.Product)
@@ -1203,10 +1204,12 @@ func waitCattleDeployments(timeout string) {
 const rebootQuiet = 3 * time.Minute
 
 // waitRancherIdle waits until every catalog App is deployed (rancher-turtles at the version Rancher defers
-// CAPI for) and no helm-operation pod runs, continuously for quiet.
-func waitRancherIdle(when string, quiet time.Duration, timeout string) {
+// CAPI for) and no helm-operation pod runs, continuously for quiet. Releases in known are ignored; with
+// tolerateStuck, releases stuck past the grace join them, and the result lists them all.
+func waitRancherIdle(when string, quiet time.Duration, timeout string, tolerateStuck bool, known []string) []string {
 	var last string
-	var idleSince, stuckSince time.Time
+	var idleSince time.Time
+	stuck := stuckTracker{known: known, tolerate: tolerateStuck}
 	Eventually(func(g Gomega) {
 		apps, err := rancherKubectl("get", "apps.catalog.cattle.io", "-A", "-o", "jsonpath={range .items[*]}"+
 			"{.metadata.namespace}/{.metadata.name}={.status.summary.state}@{.spec.chart.metadata.version}{\"\\n\"}{end}")
@@ -1221,19 +1224,51 @@ func waitRancherIdle(when string, quiet time.Duration, timeout string) {
 			"jsonpath={range .items[*]}{.metadata.name}={.status.phase}="+
 				"{.status.containerStatuses[?(@.name==\"helm\")].state.terminated.reason}{\"\\n\"}{end}")
 		g.Expect(err).NotTo(HaveOccurred())
-		unsettled, running := unsettledApps(apps, turtlesVersion(feature, want)), runningHelmOperations(pods)
+		now := time.Now()
+		running := runningHelmOperations(pods)
+		unsettled, fatal := stuck.observe(unsettledApps(apps, turtlesVersion(feature, want)), running, now, when)
+		if len(fatal) > 0 {
+			StopTrying(fmt.Sprintf("rancher charts stuck %s with no helm-operation running; Rancher does not retry a "+
+				"pending-* release (pkg/catalogv2/system): %s", when, strings.Join(fatal, " "))).Now()
+		}
 		busy := append(append([]string{}, unsettled...), running...)
 		logChange(&last, "Waiting for Rancher's charts to be idle "+when, strings.Join(busy, " "))
-		stuck := stuckReleases(unsettled, running)
-		now := time.Now()
-		if heldFor(&stuckSince, len(stuck) > 0, now) > stuckReleaseGrace {
-			StopTrying(fmt.Sprintf("rancher charts stuck %s with no helm-operation running; Rancher does not retry a "+
-				"pending-* release (pkg/catalogv2/system): %s", when, strings.Join(stuck, " "))).Now()
-		}
 		idle := heldFor(&idleSince, len(busy) == 0, now)
 		g.Expect(busy).To(BeEmpty())
 		g.Expect(idle).To(BeNumerically(">=", quiet), "charts idle for less than %s", quiet)
 	}, timeout, "15s").Should(Succeed(), "rancher charts not idle %s", when)
+
+	return stuck.known
+}
+
+// stuckTracker handles releases stuck pending-* with no helm-operation running. Rancher never retries them, so
+// one left by Rancher's own start (archive 29: fleet, after a rancher pod restart) can't settle before the
+// reboot and can't be blamed on it after; any other release stuck after the reboot is fatal.
+type stuckTracker struct {
+	known    []string
+	tolerate bool
+	since    time.Time
+}
+
+// observe returns unsettled without the known stuck releases, and the stuck ones to fail on.
+func (s *stuckTracker) observe(unsettled, running []string, now time.Time, when string) (rest, fatal []string) {
+	for _, app := range unsettled {
+		if !slices.Contains(s.known, app) {
+			rest = append(rest, app)
+		}
+	}
+	stuck := stuckReleases(rest, running)
+	if heldFor(&s.since, len(stuck) > 0, now) <= stuckReleaseGrace {
+		return rest, nil
+	}
+	if !s.tolerate {
+		return rest, stuck
+	}
+	resources.LogLevel("warn", "Rancher finding: charts stuck %s with no helm-operation running, which Rancher "+
+		"never retries; the reboot check ignores them: %s", when, strings.Join(stuck, " "))
+	s.known, s.since = append(s.known, stuck...), time.Time{}
+
+	return slices.DeleteFunc(rest, func(app string) bool { return slices.Contains(stuck, app) }), nil
 }
 
 // heldFor returns how long cond has held at consecutive polls, tracking the start in since.
