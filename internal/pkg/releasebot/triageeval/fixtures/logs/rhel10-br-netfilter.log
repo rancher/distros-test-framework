@@ -1,0 +1,14 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] installing v1.37.4-rc3+rke2r1
+[2026-12-11T20:14:07.000Z] [38;5;9m• [FAILED] [612.044 seconds][0m
+[2026-12-11T20:14:07.000Z] Test: [It] Checks Pod Status
+[2026-12-11T20:14:07.000Z]   [FAILED] pods not Running after 10m0s: kube-system/rke2-canal-7xk2d Init:CrashLoopBackOff
+[2026-12-11T20:14:07.000Z]   kubectl logs -n kube-system rke2-canal-7xk2d -c install-cni
+[2026-12-11T20:14:07.000Z]   time="2026-12-11T20:31:02Z" level=fatal msg="open /proc/sys/net/bridge/bridge-nf-call-iptables: no such file or directory"
+[2026-12-11T20:14:07.000Z]   Failed to pull image "docker.io/rancher/hardened-calico:v3.33.1-build20261209": rpc error: code = NotFound desc = failed to pull and unpack image: not found
+[2026-12-11T20:14:07.000Z] ------------------------------
+[2026-12-11T20:14:07.000Z] Summarizing 1 Failure:
+[2026-12-11T20:14:07.000Z]   [FAIL] Test: [It] Checks Pod Status
+[2026-12-11T20:14:07.000Z]
+[2026-12-11T20:14:07.000Z] FAIL! -- 11 Passed | 1 Failed
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

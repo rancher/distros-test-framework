@@ -137,3 +137,18 @@ func TestBedrockLogin(t *testing.T) {
 		t.Fatalf("failed login error must not carry the code: %v", err)
 	}
 }
+
+// The sign-in check runs the sandbox without the captain's overrides, as the triage does.
+func TestBedrockIdentityDropsSandboxOverrides(t *testing.T) {
+	fake := filepath.Join(t.TempDir(), "claude-sandbox")
+	script := "#!/bin/sh\necho \"arn:aws:sts::1:assumed-role/bedrock-user-x/x keys=$CLAUDE_SANDBOX_KEYS_DIR\"\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_SANDBOX_KEYS_DIR", "/home/captain/jenkins-keys")
+
+	who, err := bedrockIdentity(t.Context(), fake)
+	if err != nil || !strings.HasSuffix(who, "keys=") {
+		t.Fatalf("whoami saw the keys override: %q, %v", who, err)
+	}
+}

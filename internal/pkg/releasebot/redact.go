@@ -57,6 +57,11 @@ func redactTokens(s, placeholder string) string {
 	return knownToken.ReplaceAllString(s, placeholder)
 }
 
+// RedactSecrets is the redaction the bot applies to what it posts, for the triage evals' reports.
+func RedactSecrets(s string) string {
+	return redactSecrets(s)
+}
+
 func redactSecrets(s string) string {
 	s = redactTokens(s, "[redacted]")
 	s = passAssign.ReplaceAllString(s, "${1}${2}[redacted]")

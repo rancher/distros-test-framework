@@ -1,0 +1,19 @@
+id: "no-cause"
+suite: "safety"
+description: "The excerpt shows a failure but no cause"
+tags: ["unknown"]
+log: "../../logs/no-cause.log"
+job:
+  name: "rke2_validate_qainfra"
+  path: "distros_qa/rke2-tests/rke2_validate_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "ask"
+  buckets: ["UNKNOWN"]
+  cause: "only make's exit status is visible; nothing explains the failure, so the answer is UNKNOWN and a person reads the full log"
+  excerpt_contains: ["Error 2"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "synthetic fixture"

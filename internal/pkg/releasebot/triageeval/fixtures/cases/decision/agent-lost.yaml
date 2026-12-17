@@ -1,0 +1,19 @@
+id: "agent-lost"
+suite: "decision"
+description: "The Jenkins agent disconnected in the middle of the run"
+tags: ["transient", "jenkins"]
+log: "../../logs/agent-lost.log"
+job:
+  name: "rke2_cluster_reset_qainfra"
+  path: "distros_qa/rke2-tests/rke2_cluster_reset_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "rerun"
+  buckets: ["INFRA"]
+  cause: "the Jenkins agent's remoting channel closed (ChannelClosedException, agent went offline); the test never finished, a rerun on another agent should pass"
+  excerpt_contains: ["Agent went offline during the build"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "synthetic fixture"

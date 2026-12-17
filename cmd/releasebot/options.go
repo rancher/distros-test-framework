@@ -38,6 +38,7 @@ type options struct {
 	// Triage broker: the spool shared with the bot, and how the broker runs the skill.
 	triageBroker       bool
 	triageLocal        bool
+	triagePreflight    bool
 	triageSpool        string
 	triageWait         time.Duration
 	triageTimeout      time.Duration
@@ -120,6 +121,9 @@ func triageFlags(o *options) {
 	flag.BoolVar(&o.triageBroker, "triage-broker", false, "serve triage requests from -triage-spool with claude-sandbox")
 	flag.BoolVar(&o.triageLocal, "triage-local", false,
 		"CLI execution: triage failed builds in this process with claude-sandbox (needs the broker flags below)")
+	flag.BoolVar(&o.triagePreflight, "triage-preflight", true,
+		"with -triage-local: before the run, triage the built-in canary cases and refuse to start when "+
+			"automatic triage would be unsafe or unusable (about $0.06)")
 	flag.DurationVar(&o.triageTimeout, "triage-timeout", 20*time.Minute, "broker mode: limit for one full triage")
 	flag.DurationVar(&o.triageQuickTimeout, "triage-quick-timeout", 5*time.Minute,
 		"broker mode: limit for one quick triage (12 fit in the default -triage-wait)")

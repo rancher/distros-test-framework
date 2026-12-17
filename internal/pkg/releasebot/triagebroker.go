@@ -577,6 +577,7 @@ func (c *ClaudeTriage) Triage(ctx context.Context, req *TriageRequest) (*Verdict
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.Command, args...) //nolint:gosec // operator's -triage-cmd; args built here
 	cmd.Dir = c.Workspace
+	cmd.Env = SandboxEnv(os.Environ())
 	// The prompt (with log text) goes on stdin, never argv, where ps and /proc would show it.
 	cmd.Stdin = strings.NewReader(triagePrompt(req))
 	// bash defers its trap while `docker run` is in the foreground, so the whole group is signaled
@@ -609,14 +610,60 @@ func (c *ClaudeTriage) Triage(ctx context.Context, req *TriageRequest) (*Verdict
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	if runErr != nil {
-		if accessErr := modelAccessError(runErr, stdout.Bytes()); accessErr != nil {
-			return nil, accessErr
-		}
-
-		return nil, fmt.Errorf("claude: %w: %s", runErr, lastLine(stderr.String()))
+		return nil, failedCall(runErr, stdout.Bytes(), stderr.String())
 	}
 
-	return parseClaudeVerdict(stdout.Bytes())
+	v, parseErr := parseClaudeVerdict(stdout.Bytes())
+	if parseErr != nil {
+		return nil, withCost(parseErr, reportedCost(stdout.Bytes()))
+	}
+
+	return v, nil
+}
+
+// CallError is a failed model call with the cost the CLI reported for it, so a caller that keeps a budget
+// (the triage evals) is charged what the call cost; its message and cause are the call's.
+type CallError struct {
+	Err     error
+	CostUSD float64
+}
+
+func (e *CallError) Error() string { return e.Err.Error() }
+
+func (e *CallError) Unwrap() error { return e.Err }
+
+// failedCall is the error of a call that exited non-zero: a model access problem or a plain claude error,
+// with the cost the CLI reported.
+func failedCall(runErr error, stdout []byte, stderr string) error {
+	cost := reportedCost(stdout)
+	if accessErr := modelAccessError(runErr, stdout); accessErr != nil {
+		return withCost(accessErr, cost)
+	}
+
+	return withCost(fmt.Errorf("claude: %w: %s", runErr, lastLine(stderr)), cost)
+}
+
+func withCost(err error, cost float64) error {
+	if cost <= 0 {
+		return err
+	}
+
+	return &CallError{Err: err, CostUSD: cost}
+}
+
+// reportedCost is total_cost_usd from claude's JSON envelope, whatever the exit code or the answer; lines
+// before the JSON (the sandbox's own notices) are skipped.
+func reportedCost(stdout []byte) float64 {
+	for len(stdout) > 0 && stdout[0] != '{' {
+		_, stdout, _ = bytes.Cut(stdout, []byte("\n"))
+	}
+
+	var env struct {
+		CostUSD float64 `json:"total_cost_usd"`
+	}
+	_ = json.Unmarshal(stdout, &env)
+
+	return env.CostUSD
 }
 
 // ErrModelAccess means the broker's model sign-in or budget fails every call until a person acts.

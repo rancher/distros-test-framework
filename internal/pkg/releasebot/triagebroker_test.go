@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1758,5 +1759,66 @@ func TestFailureTriageSkipsOtherControllers(t *testing.T) {
 
 	if d := ft.Quick(context.Background(), failureOn("v1.37")); !d.Rerun || b.calls.Load() != 1 {
 		t.Fatalf("a mower build must still reach the broker: %+v, calls %d", d, b.calls.Load())
+	}
+}
+
+// A captain's claude-sandbox overrides (another workspace, the SSH keys, the secret guard) never reach the
+// triage's sandbox; the provider does.
+func TestClaudeTriageDropsSandboxOverrides(t *testing.T) {
+	root := t.TempDir()
+	dir, manifest := writeSkill(t, root)
+	fake, seen := filepath.Join(root, "claude-sandbox"), filepath.Join(root, "env")
+	script := "#!/bin/sh\necho \"keys=$CLAUDE_SANDBOX_KEYS_DIR ws=$CLAUDE_SANDBOX_WS " +
+		"secrets=$CLAUDE_SANDBOX_ALLOW_SECRETS provider=$CLAUDE_SANDBOX_PROVIDER\" > " + seen + "\ncat >/dev/null\n" +
+		`echo '{"is_error":false,"structured_output":{"action":"ask","bucket":"JOB","confidence":70,"summary":"s"}}'` + "\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLAUDE_SANDBOX_KEYS_DIR", "/home/captain/jenkins-keys")
+	t.Setenv("CLAUDE_SANDBOX_WS", "/home/captain")
+	t.Setenv("CLAUDE_SANDBOX_ALLOW_SECRETS", "1")
+	t.Setenv("CLAUDE_SANDBOX_PROVIDER", "bedrock")
+	ct := &ClaudeTriage{
+		Command: fake, Workspace: root, SkillDir: dir, Manifest: manifest, Timeout: 10 * time.Second,
+		MCPConfig: filepath.Join(root, "private", "mcp.json"),
+	}
+
+	if _, err := ct.Triage(context.Background(), &TriageRequest{Mode: TriageQuick, Excerpt: "x"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, _ := os.ReadFile(seen)
+	if strings.TrimSpace(string(got)) != "keys= ws= secrets= provider=bedrock" {
+		t.Fatalf("the sandbox environment: %q", got)
+	}
+}
+
+// A failed call keeps the cost the CLI reported, a malformed verdict or a failed exit alike, so a caller
+// with a budget (the triage evals) is charged it; the message stays the call's.
+func TestClaudeTriageReportsTheCostOfAFailedCall(t *testing.T) {
+	root := t.TempDir()
+	dir, manifest := writeSkill(t, root)
+	for name, tc := range map[string]struct {
+		output string
+		exit   int
+	}{
+		"malformed verdict": {`{"is_error":false,"total_cost_usd":0.75,"structured_output":{"action":"maybe"}}`, 0},
+		"failed exit":       {`{"is_error":true,"result":"overloaded","total_cost_usd":0.75}`, 1},
+	} {
+		fake := filepath.Join(root, "claude-sandbox-"+strings.ReplaceAll(name, " ", "-"))
+		script := "#!/bin/sh\ncat >/dev/null\necho '" + tc.output + "'\nexit " + strconv.Itoa(tc.exit) + "\n"
+		if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ct := &ClaudeTriage{
+			Command: fake, Workspace: root, SkillDir: dir, Manifest: manifest, Timeout: 10 * time.Second,
+			MCPConfig: filepath.Join(root, "private", "mcp.json"),
+		}
+
+		_, err := ct.Triage(context.Background(), &TriageRequest{Mode: TriageQuick, Excerpt: "x"})
+		callErr, ok := errors.AsType[*CallError](err)
+		if !ok || callErr.CostUSD != 0.75 {
+			t.Fatalf("%s: the reported $0.75 must reach the caller: %v", name, err)
+		}
 	}
 }

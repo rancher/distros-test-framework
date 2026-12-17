@@ -1,0 +1,16 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] installing v1.37.4-rc3+rke2r1
+[2026-12-11T20:14:07.000Z] [38;5;9m• [FAILED] [120.003 seconds][0m
+[2026-12-11T20:14:07.000Z] Test: [It] Verifies Ingress after service restarts
+[2026-12-11T20:14:07.000Z]   [FAILED] Timed out after 120.001s.
+[2026-12-11T20:14:07.000Z]   curl via ssh to the ingress ClusterIP did not return the pod name
+[2026-12-11T20:14:07.000Z]   Expected
+[2026-12-11T20:14:07.000Z]       <string>: ""
+[2026-12-11T20:14:07.000Z]   to contain substring
+[2026-12-11T20:14:07.000Z]       <string>: "test-ingress"
+[2026-12-11T20:14:07.000Z] ------------------------------
+[2026-12-11T20:14:07.000Z] Summarizing 1 Failure:
+[2026-12-11T20:14:07.000Z]   [FAIL] Test: [It] Verifies Ingress after service restarts
+[2026-12-11T20:14:07.000Z]
+[2026-12-11T20:14:07.000Z] FAIL! -- 11 Passed | 1 Failed
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

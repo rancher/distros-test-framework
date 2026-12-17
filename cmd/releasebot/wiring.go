@@ -150,18 +150,26 @@ func planOnly(o *options) error {
 	return nil
 }
 
+// buildTriage is the model call -triage-local makes; tests replace it to prove what runs before a trigger.
+var buildTriage = func(o *options) (releasebot.TriageFunc, error) {
+	ct, err := claudeTriage(o)
+	if err != nil {
+		return nil, err
+	}
+
+	return ct.Triage, nil
+}
+
 // localTriage is the -triage-local triage, or nil (every failure then asks the person at the terminal).
 func localTriage(ctx context.Context, o *options, app *releasebot.App) (*releasebot.FailureTriage, error) {
 	if !o.triageLocal {
 		return nil, nil
 	}
 
-	ct, err := claudeTriage(o)
+	triage, err := buildTriage(o)
 	if err != nil {
 		return nil, fmt.Errorf("-triage-local: %w", err)
 	}
-
-	triage := releasebot.TriageFunc(ct.Triage)
 
 	// refused before anything starts: without Bedrock every failure would wait for the captain
 	if os.Getenv("CLAUDE_SANDBOX_PROVIDER") == "bedrock" {
@@ -174,6 +182,13 @@ func localTriage(ctx context.Context, o *options, app *releasebot.App) (*release
 		resources.LogLevel("info", "bedrock identity: %s", identity)
 
 		triage = signInAgain(triage, func(ctx context.Context) error { return bedrockLogin(ctx, o.triageCmd) })
+	}
+
+	if o.triagePreflight {
+		preflightErr := runPreflight(ctx, triage)
+		if preflightErr != nil {
+			return nil, fmt.Errorf("-triage-local: %w (-triage-preflight=false starts without this check)", preflightErr)
+		}
 	}
 
 	return app.LocalFailureTriage(triage, o.triageWait), nil

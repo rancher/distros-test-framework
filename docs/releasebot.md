@@ -581,6 +581,7 @@ $ go run ./cmd/releasebot -message-file req.txt -dry-run=false                  
 | `-resume` | `false` | With `-dry-run=false`: carry on the run a CLI execution saved (interrupted, killed, rebooted) instead of `-message` |
 | `-state-file` | `<user config dir>/releasebot/state.json` | Every run in progress (stage and jobs), saved at each change and resumed after a restart; the CLI keeps its run in `cli-run.json` next to it |
 | `-triage-local` | `false` | CLI execution: triage failed builds in this process with claude-sandbox (the broker flags below apply) |
+| `-triage-preflight` | `true` | With `-triage-local`: before the run, triage the built-in canary cases and refuse to start when automatic triage would be unsafe or unusable (about $0.06; [triage evals](releasebot-evals.md#guards)) |
 | `-bumps` | `false` | Bump mode: plan the month's version-bump issues of both boards (dry-run), or run them with `-dry-run=false` (see "Bump issues") |
 | `-month` | the current `YYYY-MM` | Bump mode: the release month the MDs are named after |
 | `-bumps-config` / `-bumps-dir` | `config/releasebot/bumps.yaml` / `~/releasebot/bumps/<month>` | Bump mode: jobs and default images; where the MDs go |
@@ -641,8 +642,13 @@ $ git show "${SHA}:config/releasebot/matrix.yaml" > "$P/matrix.yaml"
 $ git show "${SHA}:config/releasebot/bumps.yaml" > "$P/bumps.yaml"
 $ git show "${SHA}:ops/releasebot/triage-skill.sha256" > "$P/triage-skill.sha256"
 $ git worktree add --detach "$W" "$SHA" && (cd "$W" && go build -o "$P/releasebot" ./cmd/releasebot)
+$ (cd "$W" && go build -o "$P/releasebot-eval" ./cmd/releasebot-eval)   # from the commit that added it
 $ "$P/releasebot" -validate -matrix "$P/matrix.yaml" && chmod a-w "$P"/* && mv "$P" "$D"   # only once all passed
 $ git worktree remove --force "$W"
+$ O=$(mkdir -p "$D/eval" && mktemp -d "$D/eval/run.XXXXXX")   # one run directory per attempt
+$ "$D/releasebot-eval" run -fixtures -trials 3 -judge -triage-manifest "$D/triage-skill.sha256" -out "$O" \
+    -baseline "$(readlink ~/releasebot/current)/eval/report.json" && cp "$O/report.json" "$D/eval/"
+#   with the env below; rb pin switches only if it passes
 $ (umask 077; mkdir -p ~/.config/releasebot && $EDITOR ~/.config/releasebot/releasebot.env)
 #   GITHUB_TOKEN, JENKINS_MOWER_AUTH, JENKINS_BALER_AUTH (for baler requests), QASE_AUTOMATION_TOKEN;
 #   the captain's own tokens, from the team vault; nothing of Slack is needed;
@@ -685,7 +691,12 @@ $ ( set -a; . ~/.config/releasebot/releasebot.env; set +a; export CLAUDE_SANDBOX
   captain approves it (as claude's `awsAuthRefresh` does); if the sign-in fails or
   times out (10 minutes) that failure asks the captain and the next one tries again. A denied call
   (budget used up) is not a sign-in problem: it asks the captain. Without `-triage-local` every
-  failure asks the captain.
+  failure asks the captain. The sandbox never takes the captain's own claude-sandbox overrides
+  (`CLAUDE_SANDBOX_WS`, `CLAUDE_SANDBOX_KEYS_DIR`, the secret and path guards, image and runner): a
+  triage reading build logs must not mount another workspace or the SSH keys. Before anything is
+  triggered, `-triage-preflight` (on by default) runs
+  three canary cases through that same triage and refuses to start when the answers are unusable or
+  unsafe; a missed rerun only warns ([triage evals](releasebot-evals.md#guards)).
 - **One captain at a time.** The run lives on that laptop. To hand a release over, interrupt it
   there with Ctrl-C (not `stop`: `stop` ends the plan, its pending jobs never start, also after a
   resume) and copy `cli-run.json` to the next captain, who starts it with `-resume`; never run it on

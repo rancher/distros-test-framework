@@ -24,7 +24,8 @@ usage: rb dry-run <rc-tag>... [baler] [filters]      the release plan: triggers 
                                                      PR changes more than versions, on your word)
        rb resume-bumps                               carry on a paused bump run
        rb post <bump-md> [close]                     post a bump MD on its issues (and close them)
-       rb pin <dtf-ref>                              pin that DTF commit and use it from now on
+       rb pin <dtf-ref>                              pin that DTF commit once its triage evals pass (RB_SKIP_EVAL=1
+                                                     skips them) and use it from now on
        rb dtf-ref <branch|"">                        the DTF branch every job runs ("" back to the matrix's)
 EOF
 	exit 64
@@ -73,6 +74,7 @@ pin() {
 	fi
 
 	"$dir/releasebot" -validate -matrix "$dir/matrix.yaml"
+	eval_pin "$dir" || exit 1
 	ln -sfn "$dir" "$HOME/releasebot/current"
 	echo "rb: pinned $sha in $dir; rb uses it from now on"
 }
@@ -92,10 +94,47 @@ build_pin() {
 	git -C "$DTF" worktree add --detach "$work/dtf" "$1" >/dev/null
 	tree=$work/dtf
 	(cd "$tree" && go build -o "$tmp/releasebot" ./cmd/releasebot)
+	if [ -d "$tree/cmd/releasebot-eval" ]; then
+		(cd "$tree" && go build -o "$tmp/releasebot-eval" ./cmd/releasebot-eval)
+	fi
 
 	"$tmp/releasebot" -validate -matrix "$tmp/matrix.yaml"
 	chmod a-w "$tmp"/*
 	mv "$tmp" "$2"
+}
+
+# eval_pin runs the triage evals (docs/releasebot-evals.md) on a new pin before rb switches to it, against
+# the current pin's report; a pin that passed once is not evaluated again. RB_SKIP_EVAL=1 pins without them.
+eval_pin() {
+	if [ ! -x "$1/releasebot-eval" ]; then
+		echo "rb: $1 predates the triage evals: pinning without them" >&2
+		return 0
+	fi
+	if [ -f "$1/eval/passed" ]; then
+		return 0
+	fi
+	if [ "${RB_SKIP_EVAL:-}" = 1 ]; then
+		echo "rb: RB_SKIP_EVAL=1: pinning without the triage evals" >&2
+		return 0
+	fi
+
+	need_credentials
+	baseline='' previous=$(readlink "$HOME/releasebot/current" || true)
+	if [ -n "$previous" ] && [ "$previous" != "$1" ] && [ -f "$previous/eval/report.json" ]; then
+		baseline=$previous/eval/report.json
+	fi
+	# each attempt gets its own run directory (a run never overwrites one); a pass is copied up for the next pin.
+	# pin calls this from an || list, where sh ignores set -e: every step checks its own status.
+	mkdir -p "$1/eval" || return 1
+	out=$(mktemp -d "$1/eval/run.XXXXXX") || return 1
+	echo "rb: triage evals on the new pin: 18 cases x 3 trials and the judge, about \$4 and 10 minutes" >&2
+	if ! python3 -I "$CREDENTIALS" run -- "$1/releasebot-eval" run -fixtures -trials 3 -judge \
+		-triage-manifest "$1/triage-skill.sha256" -out "$out" ${baseline:+-baseline "$baseline"}; then
+		echo "rb: the triage evals failed (report: $out/report.md): not pinned; RB_SKIP_EVAL=1 pins anyway" >&2
+		return 1
+	fi
+	cp "$out/report.json" "$1/eval/report.json" || return 1
+	touch "$1/eval/passed" || return 1
 }
 
 cleanup_pin() {

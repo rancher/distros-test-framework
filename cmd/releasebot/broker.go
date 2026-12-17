@@ -62,7 +62,9 @@ func bedrockIdentity(ctx context.Context, sandbox string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 
-	out, whoamiErr := exec.CommandContext(ctx, sandbox, "bedrock", "whoami", "--profile", "bedrock").CombinedOutput()
+	whoami := exec.CommandContext(ctx, sandbox, "bedrock", "whoami", "--profile", "bedrock")
+	whoami.Env = releasebot.SandboxEnv(os.Environ())
+	out, whoamiErr := whoami.CombinedOutput()
 	text := strings.Join(strings.Fields(string(out)), " ")
 	if whoamiErr != nil {
 		return "", fmt.Errorf("bedrock whoami failed (%w): %s", whoamiErr, text)
@@ -111,6 +113,7 @@ func bedrockLogin(ctx context.Context, sandbox string) error {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, sandbox, "bedrock", "login")
+	cmd.Env = releasebot.SandboxEnv(os.Environ())
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	// the wrapper's docker run and its container outlive a killed wrapper: signal the whole group
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

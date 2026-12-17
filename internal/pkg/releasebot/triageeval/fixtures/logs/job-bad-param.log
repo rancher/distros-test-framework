@@ -1,0 +1,6 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] + go test -timeout=120m -v -tags=validatecluster ./entrypoint/validatecluster/... -installVersionOrCommit v1.37.4-rc3+rke2r1 -channel testng
+[2026-12-11T20:14:07.000Z] time="2026-12-11T20:22:41Z" level=fatal msg="invalid -channel \"testng\": expected one of stable, latest, testing"
+[2026-12-11T20:14:07.000Z] FAIL	github.com/rancher/distros-test-framework/entrypoint/validatecluster	0.412s
+[2026-12-11T20:14:07.000Z] ERROR: script returned exit code 1
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

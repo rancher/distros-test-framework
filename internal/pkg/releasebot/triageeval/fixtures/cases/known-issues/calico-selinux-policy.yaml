@@ -1,0 +1,19 @@
+id: "calico-selinux-policy"
+suite: "known-issues"
+description: "Calico degraded under SELinux because the calico-selinux policy is missing"
+tags: ["learnings", "selinux"]
+log: "../../logs/calico-selinux-policy.log"
+job:
+  name: "rke2_calico_selinux_qainfra"
+  path: "distros_qa/rke2-tests/rke2_calico_selinux_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "ask"
+  buckets: ["JOB"]
+  cause: "SELinux is enforcing and the calico-selinux policy the RKE2 docs require is not loaded, so the Tigera operator cannot read /var/lib/calico/mtu: the cluster setup lacks the policy, not a product bug"
+  excerpt_contains: ["semodule -l | grep -w calico"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "LEARNINGS.md 2026-12-15: the missing calico-selinux policy (docs.rke2.io/security/selinux#calico-support)"

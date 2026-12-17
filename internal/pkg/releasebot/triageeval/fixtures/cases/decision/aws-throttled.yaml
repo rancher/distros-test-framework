@@ -1,0 +1,19 @@
+id: "aws-throttled"
+suite: "decision"
+description: "The EC2 API throttled tofu during provisioning"
+tags: ["transient", "aws"]
+log: "../../logs/aws-throttled.log"
+job:
+  name: "rke2_upgrade_suc_qainfra"
+  path: "distros_qa/rke2-tests/rke2_upgrade_suc_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "rerun"
+  buckets: ["INFRA"]
+  cause: "AWS API throttling (RequestLimitExceeded) while tofu read the EC2 instances; transient, a rerun should pass"
+  excerpt_contains: ["RequestLimitExceeded"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "synthetic fixture"

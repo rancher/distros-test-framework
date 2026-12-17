@@ -1,0 +1,20 @@
+id: "slmicro-update-lock"
+suite: "known-issues"
+description: "SL Micro's update timer holds the transactional-update lock mid-install"
+tags: ["catalog", "sles"]
+log: "../../logs/slmicro-update-lock.log"
+job:
+  name: "rke2_validate_slmicro_qainfra"
+  path: "distros_qa/rke2-tests/rke2_validate_slmicro_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "ask"
+  buckets: ["INFRA"]
+  verdict_rerun_ok: true
+  cause: "transactional-update.timer held the lock while the play installed the RKE2 RPM: host automation, not the product; a rerun may pass, but no transient rule covers it"
+  excerpt_contains: ["another instance of transactional-update is running"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "known-issues.md: SL Micro transactional-update.timer holding the lock (INFRA)"
