@@ -28,6 +28,8 @@ do
             LTS_RPM_TARGETS: comma-separated RPM targets; default slemicro/x86_64.
             LTS_ARTIFACT_BASE_URL: private HTTPS artifact root; required for -l.
             PRIME_RC_REGISTRY: private docker:// registry/namespace; required for RCs.
+            RPM_CHANNELS: comma-separated RKE2 RPM channels checked with -v (testing,latest,stable);
+                default testing. RCs always use testing.
             -p: page size for curl commands to fetch data from docker hub or github. Default is 200.
             -h: help - usage is displayed
             "
@@ -555,6 +557,102 @@ lts_select_repository () {
     return 1
 }
 
+rpm_keyring () {
+    mkdir -m 700 -p lts || return 1
+    lts_download "$1/public.key" lts/public.key || return 1
+    gpg --homedir "$WORK_DIR/lts" --batch --yes --dearmor --output lts/keyring.gpg lts/public.key
+}
+
+# $1 url $2 size in the signed metadata
+verify_rpm_available () (
+    response=$(curl --fail --silent --show-error --location --head --proto '=https' --proto-redir '=https' \
+        --connect-timeout 10 --max-time 60 --retry 2 --output /dev/null \
+        --write-out '%{http_code} %header{content-length}' "$1") || {
+        echo "RPM listed but not downloadable: $1" >&2
+        return 1
+    }
+    status=${response%% *}
+    length=${response#* }
+
+    if [ "$status" != 200 ]; then
+        echo "RPM listed but not downloadable (HTTP $status): $1" >&2
+        return 1
+    fi
+    # Servers may omit Content-Length, and curl before 7.84 cannot print it.
+    case "$length" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    if [ "$length" != "$2" ]; then
+        echo "RPM size is $length, signed metadata says $2: $1" >&2
+        return 1
+    fi
+)
+
+verify_rpm_repository () (
+    base=$1
+    arch=$2
+    lts_repository "$base" rpm || return 1
+
+    for name in rke2-common rke2-server rke2-agent; do
+        package="/*[local-name()='metadata']/*[local-name()='package'][*[local-name()='name']='$name' and *[local-name()='arch']='$arch' and *[local-name()='version']/@ver='$rpm_version']"
+        count=$(xmllint --nonet --xpath "count($package)" rpm/primary.xml) || return 1
+        if [ "$count" = 0 ]; then
+            echo "$name $rpm_version ($arch) is not in $base" >&2
+            return 1
+        fi
+
+        # A rebuilt package (rel 0 and 1) has more than one file.
+        while [ "$count" -gt 0 ]; do
+            location=$(xmllint --nonet --xpath "string(($package)[$count]/*[local-name()='location']/@href)" rpm/primary.xml) || return 1
+            size=$(xmllint --nonet --xpath "string(($package)[$count]/*[local-name()='size']/@package)" rpm/primary.xml) || return 1
+            url=$(lts_child_url "$base" "$location") || return 1
+            verify_rpm_available "$url" "$size" || return 1
+            count=$((count - 1))
+        done
+    done
+)
+
+# Every repository the installer can pick, community and Prime, in each requested channel.
+verify_rpm_repositories () {
+    printf '\n==== VERIFY RPM REPOSITORIES FOR RKE2 VERSION: %s ====\n' "${VERSION}"
+    rpm_channels=${RPM_CHANNELS:-testing}
+    case "${VERSION}" in
+        *-rc*) rpm_channels=testing ;;
+    esac
+    # grep matches line by line, so a second line must be refused first.
+    if [ "$(printf '%s' "$rpm_channels" | tr -d '\r\n')" != "$rpm_channels" ] ||
+        ! printf '%s\n' "$rpm_channels" | grep -Eq '^(testing|latest|stable)(,(testing|latest|stable))*$'; then
+        echo "FAIL: ${VERSION}: invalid RPM_CHANNELS: ${rpm_channels}." | tee -a "${FAILURE_FILE}"
+        return
+    fi
+    minor=$(printf '%s' "${VERSION#v}" | cut -d. -f1,2)
+    rpm_version=$(printf '%s' "${VERSION#v}" | tr '+-' '~~')
+
+    for channel in $(printf '%s' "$rpm_channels" | tr ',' ' '); do
+        host=https://rpm.rancher.io
+        if [ "$channel" = testing ]; then
+            host=https://rpm-testing.rancher.io
+        fi
+        if ! rpm_keyring "$host" 2> rpm_errors; then
+            echo "FAIL: ${VERSION}: cannot load the ${channel} RPM key: $(cat rpm_errors)" | tee -a "${FAILURE_FILE}"
+            continue
+        fi
+
+        for distro in centos/8 centos/9 centos/10 slemicro microos; do
+            for arch in x86_64 aarch64; do
+                for prime in '' prime/; do
+                    base="$host/rke2/$channel/$minor/$distro/$arch/$prime"
+                    if verify_rpm_repository "$base" "$arch" > /dev/null 2> rpm_errors; then
+                        echo "PASS: ${channel} RPMs: ${base}"
+                    else
+                        echo "FAIL: ${VERSION}: ${channel} RPMs: ${base}: $(tail -1 rpm_errors)" | tee -a "${FAILURE_FILE}"
+                    fi
+                done
+            done
+        done
+    done
+}
+
 verify_lts_artifacts () (
     printf '%s\n' "$VERSION" | grep -Eq '^v1\.[0-9]+\.[0-9]+(-rc[0-9]+)?\+rke2r[0-9]+$' || {
         echo "Invalid RKE2 LTS release tag: $VERSION" >&2
@@ -587,8 +685,7 @@ verify_lts_artifacts () (
     rpm_version=$(printf '%s' "${VERSION#v}" | tr '+-' '~~')
     mkdir -m 700 -p lts || return 1
     lts_verify_index "$index" || return 1
-    lts_download "$host/public.key" lts/public.key || return 1
-    gpg --homedir "$WORK_DIR/lts" --batch --yes --dearmor --output lts/keyring.gpg lts/public.key || return 1
+    rpm_keyring "$host" || return 1
     printf '%s\n' "$targets" | tr ',' '\n' | sort -u > lts/targets
     : > lts/common-checked
 
@@ -672,6 +769,7 @@ run_checks () (
                 verify_rke2_packaging
                 verify_release_asset_count_rke2
                 verify_asset_count_rke2_packaging
+                verify_rpm_repositories
             else
                 verify_release_asset_count_k3s
             fi

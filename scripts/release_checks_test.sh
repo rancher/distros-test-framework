@@ -10,12 +10,30 @@ fail=0
 
 # curl stub: refs from $root/refs.json; 60 assets for the tag in $root/good-tag, else 3.
 # $root/fail-refs or $root/fail-release makes that call fail like curl -f on an HTTP error.
+# RPM hosts serve the repository built by rpm_repo; a URL containing the text in $root/rpm-404 is missing.
+# $root/rpm-head replaces the "<status> <content-length>" that a HEAD request for an RPM prints.
 mkdir -p "$root/bin"
 cat > "$root/bin/curl" <<EOF
 #!/bin/sh
 for url; do :; done
 echo "\$url" >> "$root/curl.log"
 fail() { echo "curl: (22) The requested URL returned error: \$1" >&2; exit 22; }
+case "\$url" in
+  https://rpm*)
+    for arg; do [ "\$prev" = --output ] && out=\$arg; prev=\$arg; done
+    status=200
+    [ -e "$root/rpm-404" ] && case "\$url" in *"\$(cat "$root/rpm-404")"*) status=404 ;; esac
+    case "\$url" in
+      */repomd.xml) [ "\$status" = 200 ] && cp "$root/repomd.xml" "\$out"; printf '%s' "\$status"; exit 0 ;;
+    esac
+    [ "\$status" = 404 ] && fail 404
+    case "\$url" in
+      */primary.xml.gz) cp "$root/primary.xml.gz" "\$out" ;;
+      */public.key) : > "\$out" ;;
+      *) if [ -e "$root/rpm-head" ]; then cat "$root/rpm-head"; else printf '200 1000'; fi ;;
+    esac
+    exit 0 ;;
+esac
 case "\$url" in
   */rancher/rke2/compare/*) [ -e "$root/fail-compare" ] && fail 404 ;;
   */git/matching-refs/tags/*) [ -e "$root/fail-refs" ] && fail 403 ;;
@@ -26,6 +44,12 @@ case "\$url" in
   */system-agent-installer-k3s/tags*)
     echo '{"results":[{"name":"v1.37.4-rc3-k3s1"},{"name":"v1.37.4-rc3-k3s1-linux-amd64"},{"name":"v1.37.4-rc3-k3s1-linux-arm64"}]}' ;;
   */k3s-upgrade/tags*) echo '{"results":[{"name":"v1.37.4-rc3-k3s1"}]}' ;;
+  */system-agent-installer-rke2/tags*)
+    echo '{"results":[{"name":"v1.37.4-rke2r1"},{"name":"v1.37.4-rke2r1-windows-1809-amd64"},{"name":"v1.37.4-rke2r1-windows-ltsc2022-amd64"},{"name":"v1.37.4-rke2r1-linux-amd64"},{"name":"v1.37.4-rke2r1-linux-arm64"}]}' ;;
+  */rke2-upgrade/tags*) echo '{"results":[{"name":"v1.37.4-rke2r1"}]}' ;;
+  */rancher/rke2/releases) echo '[{"tag_name":"v1.37.4+rke2r1"}]' ;;
+  */rancher/rke2/releases/tags/*) jq -n '{assets:[range(74)]}' ;;
+  */rke2-packaging/tags*) echo '[{"name":"v1.37.4+rke2r1.testing.0"}]' ;;
   */k3s-io/k3s/releases) echo '[{"tag_name":"v1.37.4-rc3+k3s1"}]' ;;
   */k3s-io/k3s/releases/tags/*) jq -n '{assets:[range(16)]}' ;;
   */git/matching-refs/tags/*) cat "$root/refs.json" ;;
@@ -35,9 +59,17 @@ esac
 EOF
 cat > "$root/bin/skopeo" <<'EOF'
 #!/bin/sh
-echo '{"Tags":["v1.37.4-rc3-k3s1"]}'
+echo '{"Tags":["v1.37.4-rc3-k3s1","v1.37.4-rke2r1"]}'
 EOF
-chmod +x "$root/bin/curl" "$root/bin/skopeo"
+# Signatures are always good, unless $root/bad-signature exists.
+cat > "$root/bin/gpg" <<'EOF'
+#!/bin/sh
+EOF
+cat > "$root/bin/gpgv" <<EOF
+#!/bin/sh
+[ ! -e "$root/bad-signature" ] || { echo "gpgv: BAD signature" >&2; exit 1; }
+EOF
+chmod +x "$root/bin/curl" "$root/bin/skopeo" "$root/bin/gpg" "$root/bin/gpgv"
 # every check below runs against the stub
 PATH="$root/bin:$PATH"
 
@@ -185,6 +217,122 @@ check "fail before LTS downloads if GitHub cannot resolve the branch or tag" $? 
 run_checks -v v1.37.3+k3s1
 grep -Fq '/k3s-io/k3s/releases' "$root/curl.log" && ! grep -q '/compare/' "$root/curl.log"
 check "GA artifacts do not require a release branch lookup" $? "$out"
+
+# rpm_repo <version> <package>...: a repository with these packages for both architectures
+rpm_repo() {
+  version="$1"; shift
+  {
+    echo '<metadata xmlns="http://linux.duke.edu/metadata/common">'
+    for name; do
+      for arch in x86_64 aarch64; do
+        echo "<package><name>$name</name><arch>$arch</arch><version ver=\"$version\"/><location href=\"$name-$version.$arch.rpm\"/><size package=\"1000\"/></package>"
+      done
+    done
+    echo '</metadata>'
+  } | gzip -c > "$root/primary.xml.gz"
+  sum=$(sha256sum "$root/primary.xml.gz" 2>/dev/null || shasum -a 256 "$root/primary.xml.gz")
+  cat > "$root/repomd.xml" <<EOF
+<repomd><data type="primary"><checksum type="sha256">${sum%% *}</checksum>
+<location href="repodata/primary.xml.gz"/><size>$(($(wc -c < "$root/primary.xml.gz")))</size></data></repomd>
+EOF
+}
+
+# rpm_lookup <version> [channels]: runs the RPM check; sets out, passed and failed
+rpm_lookup() {
+  : > "$root/curl.log"
+  out=$(
+    exec 2>&1
+    version="$1" channels="${2:-}"
+    cd "$root" || exit 1
+    set +u -- -v "$version"
+    # shellcheck disable=SC2034 # read by the sourced script
+    RELEASE_CHECKS_FUNCTIONS_ONLY=1 VERSION="$version" RPM_CHANNELS="$channels"
+    # shellcheck source=/dev/null
+    . "$script"
+    verify_rpm_repositories
+  )
+  passed=$(printf '%s\n' "$out" | grep -c '^PASS: ')
+  failed=$(printf '%s\n' "$out" | grep -c '^FAIL: ')
+}
+
+ga=v1.37.4+rke2r1
+all="rke2-common rke2-server rke2-agent"
+# shellcheck disable=SC2086 # one argument per package
+rpm_repo 1.37.4~rke2r1 $all
+rpm_lookup "$ga"
+[ "$passed/$failed" = 20/0 ] && ! grep -Fv 'https://rpm-testing.rancher.io/' "$root/curl.log" &&
+  [ "$(grep -c '/rke2/testing/1.37/.*/prime/repodata/repomd.xml$' "$root/curl.log")" = 10 ]
+check "a GA checks community and Prime testing RPMs on every target by default" $? "$out"
+
+rpm_lookup "$ga" latest,stable
+[ "$passed/$failed" = 40/0 ] && ! grep -q 'rpm-testing' "$root/curl.log" &&
+  grep -q 'https://rpm.rancher.io/rke2/latest/1.37/' "$root/curl.log" &&
+  grep -q 'https://rpm.rancher.io/rke2/stable/1.37/' "$root/curl.log"
+check "RPM_CHANNELS selects latest and stable" $? "$out"
+
+echo /prime/ > "$root/rpm-404"
+rpm_lookup "$ga"
+[ "$passed/$failed" = 10/10 ] && [ "$(printf '%s\n' "$out" | grep -c '^FAIL: .*/prime/: .*HTTP 404')" = 10 ]
+check "missing Prime repositories fail while community still passes" $? "$out"
+
+echo rke2-agent-1.37.4~rke2r1.aarch64.rpm > "$root/rpm-404"
+rpm_lookup "$ga"
+[ "$passed/$failed" = 10/10 ] && printf '%s' "$out" | grep -q 'listed but not downloadable'
+check "an RPM listed in the metadata but absent from the server fails" $? "$out"
+rm "$root/rpm-404"
+
+for head in '204 ' '302 ' '200 10'; do
+  printf '%s' "$head" > "$root/rpm-head"
+  rpm_lookup "$ga"
+  [ "$passed/$failed" = 0/20 ]
+  check "an RPM answered with '$head' (status, length) fails" $? "$out"
+done
+printf '200 ' > "$root/rpm-head"
+rpm_lookup "$ga"
+[ "$passed/$failed" = 20/0 ]
+check "an RPM without Content-Length passes on HTTP 200" $? "$out"
+rm "$root/rpm-head"
+
+touch "$root/bad-signature"
+rpm_lookup "$ga"
+[ "$passed/$failed" = 0/20 ] && printf '%s' "$out" | grep -q 'BAD signature'
+check "an invalid repository signature fails" $? "$out"
+rm "$root/bad-signature"
+
+rpm_repo 1.37.4~rke2r1 rke2-common rke2-server
+rpm_lookup "$ga"
+[ "$passed/$failed" = 0/20 ] && printf '%s' "$out" | grep -q 'rke2-agent 1.37.4~rke2r1 (x86_64) is not in'
+check "a repository without one of the three packages fails" $? "$out"
+
+# Only the RPMs differ between these two runs, so they alone decide the exit status.
+refs "$ga.testing.0"
+echo "$ga.testing.0" > "$root/good-tag"
+run_checks -v "$ga"
+[ "$rc" = 1 ] && [ "$(printf '%s\n' "$out" | sed '/FAILURE SUMMARY/,$d' | grep '^FAIL: ' | grep -vc 'testing RPMs')" = 0 ]
+check "a full RKE2 run fails when only an RPM is missing" $? "$out"
+
+# shellcheck disable=SC2086 # one argument per package
+rpm_repo 1.37.4~rke2r1 $all
+run_checks -v "$ga"
+[ "$rc" = 0 ] && [ "$(printf '%s\n' "$out" | grep -c '^PASS: testing RPMs')" = 20 ]
+check "a full RKE2 run includes the RPM repositories" $? "$out"
+
+# shellcheck disable=SC2086 # one argument per package
+rpm_repo 1.37.4~rc4~rke2r1 $all
+rpm_lookup "$ga"
+[ "$passed/$failed" = 0/20 ]
+check "RC packages do not satisfy the GA version" $? "$out"
+
+rpm_lookup v1.37.4-rc4+rke2r1 stable
+[ "$passed/$failed" = 20/0 ] && ! grep -Fv 'https://rpm-testing.rancher.io/' "$root/curl.log"
+check "an RC always uses the testing channel" $? "$out"
+
+for channels in stabel "," "testing," "testing
+stabel"; do
+  rpm_lookup "$ga" "$channels"
+  [ "$passed/$failed" = 0/1 ] && [ ! -s "$root/curl.log" ]
+  check "RPM_CHANNELS=$channels is refused before any request" $? "$out"
+done
 
 echo "PASS=$pass FAIL=$fail"
 [ "$fail" = 0 ]

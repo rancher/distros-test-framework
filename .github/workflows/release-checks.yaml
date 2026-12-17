@@ -13,6 +13,10 @@ on:
           'Public RKE2 releases (comma separated). Use rke2_lts_versions for Prime-only/LTS releases.
           Ex: v1.34.0-rc1+rke2r1,v1.33.4-rc1+rke2r1,v1.32.8-rc1+rke2r1,v1.31.12-rc1+rke2r1'
         required: false
+      rke2_rpm_channels:
+        description: 'RPM channels for public RKE2 GAs (comma separated): testing, latest, stable. RCs always use testing'
+        required: false
+        default: 'testing'
       rke2_lts_versions:
         description: |
           'Prime-only/LTS RKE2 releases: artifact index, Prime images and signed RPM repositories.
@@ -70,6 +74,7 @@ jobs:
         if: ${{ inputs.rke2_versions != '' }}
         env:
           VERSIONS: ${{ inputs.rke2_versions }}
+          RPM_CHANNELS: ${{ inputs.rke2_rpm_channels }}
           PAGE_SIZE: ${{ inputs.page_size }}
           PRIME_RC_REGISTRY: ${{ secrets.PRIME_RC_REGISTRY }}
         run: ./release_checks.sh -v "$VERSIONS" -d -p "$PAGE_SIZE"
