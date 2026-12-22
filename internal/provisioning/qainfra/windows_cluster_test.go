@@ -21,11 +21,16 @@ func TestBuildClusterConfigClassifiesWindowsAgents(t *testing.T) {
 	setNodeEnvs(t, nil)
 	cfg := airgapTestConfig(t, "")
 	cfg.InfraProvisioner.TFNodeSource = cfg.InfraProvisioner.RunDir
+	cfg.InfraProvisioner.RunID = "run-abc"
 
 	if err := buildClusterConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
 	c := cfg.Cluster
+	// rancherday1 tags node-driver instances with it; the caller only gets the cluster back.
+	if c.Aws.RunID != "run-abc" || c.Aws.TrackedInstancesFile == "" {
+		t.Errorf("cluster run state: RunID=%q TrackedInstancesFile=%q", c.Aws.RunID, c.Aws.TrackedInstancesFile)
+	}
 	if !slices.Equal(c.ServerIPs, []string{"1.1.1.1"}) || !slices.Equal(c.AgentIPs, []string{"1.1.1.2"}) {
 		t.Errorf("linux nodes misclassified: servers=%v agents=%v", c.ServerIPs, c.AgentIPs)
 	}

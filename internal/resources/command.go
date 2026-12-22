@@ -131,6 +131,29 @@ func RunHostArgsQuietContext(ctx context.Context, name string, args ...string) (
 	return output, nil
 }
 
+// RunHostArgsCombinedContext returns stdout and stderr interleaved, also on failure, for scripts
+// that report their findings on stdout before exiting non-zero.
+func RunHostArgsCombinedContext(ctx context.Context, name string, args ...string) (string, error) {
+	if name == "" {
+		return "", errors.New("binary name should not be empty")
+	}
+
+	var output bytes.Buffer
+	c := exec.CommandContext(ctx, name, args...)
+	c.Stdout = &output
+	c.Stderr = &output
+	hardenCancellation(c)
+	if err := c.Run(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			err = fmt.Errorf("command canceled (%w): %w", ctxErr, err)
+		}
+
+		return output.String(), fmt.Errorf("%s failed: %w", name, err)
+	}
+
+	return output.String(), nil
+}
+
 func runHostArgsContext(ctx context.Context, name string, args ...string) (string, error) {
 	if name == "" {
 		return "", errors.New("binary name should not be empty")
