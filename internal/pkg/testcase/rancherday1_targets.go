@@ -69,17 +69,12 @@ func ClusterSuffix(version string) string {
 }
 
 // ParseTargets builds the version matrix from the comma-separated VERSIONS, K8S_PREVIOUS_VERSIONS and
-// QASE_RUN_IDS, matched by position. VERSIONS must hold hostVersion (INSTALL_VERSION), so the two inputs
-// can't drift apart; K8S_PREVIOUS_VERSIONS is needed with the import workflow; no run IDs means no Qase.
-func ParseTargets(versions, previous, runIDs, hostVersion string,
-	withImport bool,
-) (targets []Target, qaseRuns []int64, err error) {
+// QASE_RUN_IDS, matched by position. VERSIONS may leave out INSTALL_VERSION: a new minor is tested on a
+// host still on the previous one; K8S_PREVIOUS_VERSIONS is needed with the import workflow; no run IDs means no Qase.
+func ParseTargets(versions, previous, runIDs string, withImport bool) (targets []Target, qaseRuns []int64, err error) {
 	vs, ps, rs := splitList(versions), splitList(previous), splitList(runIDs)
 	if len(vs) == 0 {
 		return nil, nil, errors.New("VERSIONS needs at least one version, e.g. INSTALL_VERSION")
-	}
-	if !slices.Contains(vs, hostVersion) {
-		return nil, nil, fmt.Errorf("INSTALL_VERSION %s must be one of VERSIONS (%s)", hostVersion, strings.Join(vs, ","))
 	}
 	if withImport && len(ps) != len(vs) {
 		return nil, nil, fmt.Errorf("K8S_PREVIOUS_VERSIONS has %d entries for %d VERSIONS; give one previous release "+
@@ -115,6 +110,12 @@ func ParseTargets(versions, previous, runIDs, hostVersion string,
 	}
 
 	return targets, qaseRuns, nil
+}
+
+// HostTarget is the index of the target on hostVersion (INSTALL_VERSION), else 0: a new minor is tested on a
+// host still on the previous minor, and the one-time results then go with the first version.
+func HostTarget(targets []Target, hostVersion string) int {
+	return max(0, slices.IndexFunc(targets, func(t Target) bool { return t.Version == hostVersion }))
 }
 
 func splitList(s string) []string {

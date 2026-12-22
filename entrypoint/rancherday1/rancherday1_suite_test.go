@@ -103,7 +103,7 @@ func TestMain(m *testing.M) {
 	flag.StringVar(&kdmSource, "kdmSource", "", "KDM data.json https URL or kontainer-driver-metadata PR URL")
 	flag.StringVar(&version, "k8sVersion", "", "optional; must equal INSTALL_VERSION, the version Rancher is deployed on")
 	flag.StringVar(&versionList, "versions", "",
-		"required: comma-separated versions the provision and import workflows run on, one per minor, incl. INSTALL_VERSION")
+		"required: comma-separated versions the provision and import workflows run on, one per minor; may leave out INSTALL_VERSION")
 	flag.StringVar(&previousList, "k8sPreviousVersions", "",
 		"comma-separated released versions the imported clusters start on, one per entry of versions (runImport=true)")
 	flag.StringVar(&qaseRunList, "qaseRunIds", "",
@@ -153,8 +153,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 
-	if day1Targets, qaseRuns, err = testcase.ParseTargets(versionList, previousList, qaseRunList, version,
-		runImport); err != nil {
+	if day1Targets, qaseRuns, err = testcase.ParseTargets(versionList, previousList, qaseRunList, runImport); err != nil {
 		resources.LogLevel("error", "%v\n", err)
 		os.Exit(1)
 	}
@@ -433,11 +432,8 @@ func reportedCases() qase.CaseSpecs {
 	return cases
 }
 
-// hostTarget is the entry of day1Targets on the version Rancher is deployed on (ParseTargets requires it):
-// its Qase run also gets the one-time cases (install, KDM, reboot), so they are reported once.
-func hostTarget() int {
-	return slices.IndexFunc(day1Targets, func(t testcase.Target) bool { return t.Version == version })
-}
+// hostTarget's Qase run also gets the one-time cases (install, KDM, reboot), so they are reported once.
+func hostTarget() int { return testcase.HostTarget(day1Targets, version) }
 
 // runCases is what version i's Qase run receives: its per-version cases, plus the one-time ones on the host's run.
 func runCases(i int) qase.CaseSpecs {
@@ -491,7 +487,7 @@ func logTargets() {
 	}
 }
 
-// releaseVersions lists every version under test (the host's among them) for release_checks.sh.
+// releaseVersions lists the versions under test for release_checks.sh; a host outside VERSIONS is a release.
 func releaseVersions() string {
 	list := make([]string, len(day1Targets))
 	for i, t := range day1Targets {
