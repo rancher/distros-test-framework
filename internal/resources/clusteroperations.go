@@ -1,6 +1,8 @@
 package resources
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -9,6 +11,8 @@ import (
 	"time"
 
 	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
+
+	networkingv1 "k8s.io/api/networking/v1"
 )
 
 // KubectlCommand return results from various commands, it receives an "action" , source and args.
@@ -250,25 +254,24 @@ func PrintClusterState() {
 	LogLevel("info", "Current cluster state:\n%s\n", res)
 }
 
-// FetchIngressIP returns the ingress IP of the given namespace.
-func FetchIngressIP(namespace string) (ingressIPs []string, err error) {
-	res, err := RunCommandHost(
-		"kubectl get ingress -n " +
-			namespace +
-			"  -o jsonpath='{.items[0].status.loadBalancer.ingress[*].ip}' --kubeconfig=" +
-			KubeConfigFile,
-	)
+// FetchIngress reads the class and status of the same Ingress, even in a shared namespace.
+func FetchIngress(ctx context.Context, namespace, name string) (*networkingv1.Ingress, error) {
+	out, err := RunHostArgsQuietContext(ctx, "kubectl", "get", "ingress", name, "-n", namespace,
+		"--kubeconfig", KubeConfigFile, "-o", "json")
 	if err != nil {
-		return nil, ReturnLogError("failed to fetch ingress IP: %w\n", err)
+		return nil, fmt.Errorf("get ingress %s/%s: %w", namespace, name, err)
 	}
 
-	ingressIP := strings.Trim(res, " ")
-	if ingressIP == "" {
-		return nil, nil
+	var ingress networkingv1.Ingress
+	if err = json.Unmarshal([]byte(out), &ingress); err != nil {
+		return nil, fmt.Errorf("decode ingress %s/%s: %w", namespace, name, err)
 	}
-	ingressIPs = strings.Split(ingressIP, " ")
 
-	return ingressIPs, nil
+	if ingress.Name != name || ingress.Namespace != namespace {
+		return nil, fmt.Errorf("expected ingress %s/%s, got %s/%s", namespace, name, ingress.Namespace, ingress.Name)
+	}
+
+	return &ingress, nil
 }
 
 func FetchToken(product, ip string) (string, error) {

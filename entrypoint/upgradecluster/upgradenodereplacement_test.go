@@ -44,7 +44,7 @@ var _ = Describe("Upgrade Node Replacement Test:", Ordered, func() {
 	}
 
 	It("Verifies Ingress pre-upgrade", func() {
-		testcase.TestIngress(true, false)
+		testcase.TestIngress(cluster, true, false)
 	})
 
 	It("Upgrade by Node replacement", func() {
@@ -74,7 +74,7 @@ var _ = Describe("Upgrade Node Replacement Test:", Ordered, func() {
 	})
 
 	It("Verifies Ingress after upgrade", func() {
-		testcase.TestIngress(false, true)
+		testcase.TestIngress(cluster, false, true)
 	})
 
 	if cluster.Config.Product == "k3s" {

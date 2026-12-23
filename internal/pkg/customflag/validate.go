@@ -349,43 +349,6 @@ func ValidateVersionFormat() {
 	}
 }
 
-func ValidateTemplateTcs() {
-	validTestCases := map[string]struct{}{
-		"TestDaemonset":                    {},
-		"TestIngress":                      {},
-		"TestDnsAccess":                    {},
-		"TestServiceClusterIP":             {},
-		"TestServiceNodePort":              {},
-		"TestLocalPathProvisionerStorage":  {},
-		"TestServiceLoadBalancer":          {},
-		"TestInternodeConnectivityMixedOS": {},
-		"TestSonobuoyMixedOS":              {},
-		"TestSelinuxEnabled":               {},
-		"TestSelinux":                      {},
-		"TestSelinuxSpcT":                  {},
-		"TestUninstallPolicy":              {},
-		"TestSelinuxContext":               {},
-		"TestSelinuxEnforcement":           {},
-		"TestIngressRoute":                 {},
-		"TestCertRotate":                   {},
-		"TestSecretsEncryption":            {},
-		"TestRestartService":               {},
-		"TestClusterReset":                 {},
-	}
-
-	tcs := os.Getenv("TEST_CASE")
-	if tcs != "" {
-		testCases := strings.Split(tcs, ",")
-		for _, tc := range testCases {
-			tc = strings.TrimSpace(tc)
-			if _, exists := validTestCases[tc]; !exists {
-				log.Errorf("test case %s not found", tc)
-				os.Exit(1)
-			}
-		}
-	}
-}
-
 // ValidateRancherChartsFlags rejects charts flag values that are not
 // structurally valid — they end up in helm/kubectl invocations.
 func ValidateRancherChartsFlags() {

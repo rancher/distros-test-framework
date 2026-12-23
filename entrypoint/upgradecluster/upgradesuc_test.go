@@ -53,7 +53,7 @@ var _ = Describe("SUC Upgrade Tests:", func() {
 	})
 
 	It("Verifies Ingress pre-upgrade", func() {
-		testcase.TestIngress(true, false)
+		testcase.TestIngress(cluster, true, false)
 	})
 
 	It("Verifies Daemonset pre-upgrade", func() {
@@ -121,7 +121,7 @@ var _ = Describe("SUC Upgrade Tests:", func() {
 	})
 
 	It("Verifies Ingress post-upgrade", func() {
-		testcase.TestIngress(false, true)
+		testcase.TestIngress(cluster, false, true)
 	})
 
 	It("Verifies Daemonset post-upgrade", func() {

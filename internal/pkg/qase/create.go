@@ -122,8 +122,12 @@ func (c Client) createTestResult(ctx context.Context, req *createResultRequest) 
 		return fmt.Errorf("failed to create test result: %w, response: %v", err, httpRes)
 	}
 
+	caseID := int64(0) // nil when the Qase IDs did not validate
+	if req.caseID != nil {
+		caseID = *req.caseID
+	}
 	resources.LogLevel("info", "Test result created: %t for project: %s run: %d case: %d",
-		res.GetStatus(), req.projectID, req.runID, &req.caseID)
+		res.GetStatus(), req.projectID, req.runID, caseID)
 
 	return nil
 }

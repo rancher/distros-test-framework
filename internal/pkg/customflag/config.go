@@ -59,7 +59,6 @@ type testMapConfigFlag struct {
 
 type templateConfigFlag struct {
 	TestFuncNames  []string
-	TestFuncs      []TestCaseFlag
 	ApplyWorkload  bool
 	DeleteWorkload bool
 	WorkloadName   string
@@ -89,8 +88,6 @@ type airgapFlag struct {
 	RegistryPassword string
 	TarballType      string
 }
-
-type TestCaseFlag func(applyWorkload, deleteWorkload bool)
 
 type stringSlice []string
 

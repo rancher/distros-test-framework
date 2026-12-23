@@ -1,15 +1,22 @@
 package testcase
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net/netip"
 	"os"
+	"path"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/rancher/distros-test-framework/internal/pkg/assert"
 	"github.com/rancher/distros-test-framework/internal/provisioning/driver"
 	"github.com/rancher/distros-test-framework/internal/resources"
 
 	. "github.com/onsi/gomega"
+	kubeversion "k8s.io/apimachinery/pkg/util/version"
 )
 
 const (
@@ -17,7 +24,7 @@ const (
 	nslookup      = "kubernetes.default.svc.cluster.local"
 )
 
-func TestIngress(applyWorkload, deleteWorkload bool) {
+func TestIngress(cluster *driver.Cluster, applyWorkload, deleteWorkload bool) {
 	var workloadErr error
 	if applyWorkload {
 		workloadErr = resources.ManageWorkload("apply", "ingress.yaml")
@@ -29,22 +36,240 @@ func TestIngress(applyWorkload, deleteWorkload bool) {
 	err := assert.ValidateOnHost(getIngressRunning+resources.KubeConfigFile, statusRunning)
 	Expect(err).NotTo(HaveOccurred())
 
-	ingressIps, err := resources.FetchIngressIP("test-ingress")
-	Expect(err).NotTo(HaveOccurred(), "Ingress ip is not returned")
-
-	for _, ip := range ingressIps {
-		err = assert.CheckComponentCmdNode("curl -s --header host:foo1.bar.com"+
-			" http://"+ip+"/name.html",
-			ip,
-			"test-ingress",
-		)
+	probe := ingressProbe{
+		namespace: "test-ingress",
+		name:      "test-ingress",
+		host:      "foo1.bar.com",
+		expected:  "test-ingress",
 	}
-	Expect(err).NotTo(HaveOccurred())
+	probe.verify(Default, cluster, resources.RunCommandOnNodeContext)
 
 	if deleteWorkload {
 		workloadErr = resources.ManageWorkload("delete", "ingress.yaml")
 		Expect(workloadErr).NotTo(HaveOccurred(), "Ingress manifest not deleted")
 	}
+}
+
+type ingressProbe struct {
+	namespace string
+	name      string
+	host      string
+	expected  string
+	dualStack bool
+}
+
+type ingressRunner func(context.Context, string, string) (string, error)
+
+func (p *ingressProbe) verify(g Gomega, cluster *driver.Cluster, run ingressRunner) {
+	timeout := 7 * time.Minute
+	if p.dualStack {
+		timeout = 2 * time.Minute
+	}
+
+	ctx, stop := context.WithTimeout(context.Background(), timeout)
+	defer stop()
+
+	g.Eventually(ctx, func() error {
+		attempt, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+
+		return p.check(attempt, cluster, run)
+	}).WithPolling(5*time.Second).Should(Succeed(), "verify ingress %s/%s", p.namespace, p.name)
+}
+
+type ingressTargets struct {
+	ips        []string
+	viaTraefik bool
+}
+
+func (p *ingressProbe) targets(ctx context.Context, product string) (ingressTargets, error) {
+	ingress, fetchErr := resources.FetchIngress(ctx, p.namespace, p.name)
+	if fetchErr != nil {
+		return ingressTargets{}, fetchErr
+	}
+
+	published := ingress.Status.LoadBalancer.Ingress
+	var ips []string
+	for _, address := range published {
+		if address.IP != "" {
+			ips = append(ips, address.IP)
+		}
+	}
+
+	if len(ips) > 0 {
+		return ingressTargets{ips: ips}, nil
+	}
+
+	class := ingress.Annotations["kubernetes.io/ingress.class"]
+	if ingress.Spec.IngressClassName != nil {
+		class = *ingress.Spec.IngressClassName
+	}
+
+	missingIP := fmt.Errorf("ingress %s/%s has no published IP", p.namespace, p.name)
+	if product != "rke2" || len(published) != 0 || (class != "" && class != "traefik" && class != "rke2-traefik") {
+		return ingressTargets{}, missingIP
+	}
+
+	// Traefik 3.8.1 started publishing ClusterIPs. The chart's appVersion can lag behind its image tag.
+	image, imageErr := resources.RunHostArgsQuietContext(ctx, "kubectl", "get", "daemonset", "rke2-traefik",
+		"-n", "kube-system", "--kubeconfig", resources.KubeConfigFile, "-o",
+		`jsonpath={.spec.template.spec.containers[?(@.name=="rke2-traefik")].image}`)
+	if imageErr != nil {
+		return ingressTargets{}, fmt.Errorf("get kube-system/rke2-traefik image for ingress %s/%s: %w",
+			p.namespace, p.name, imageErr)
+	}
+
+	if !needsTraefikFallback(image) {
+		return ingressTargets{}, missingIP
+	}
+
+	return traefikServiceTargets(ctx)
+}
+
+func needsTraefikFallback(image string) bool {
+	ref, _, _ := strings.Cut(strings.TrimSpace(image), "@")
+	name, tag, _ := strings.Cut(path.Base(ref), ":")
+	if name != "hardened-traefik" && name != "traefik" {
+		return false
+	}
+
+	v, parseErr := kubeversion.ParseSemantic(tag)
+	if parseErr != nil || v.Major() != 3 {
+		return false
+	}
+
+	return v.Minor() == 6 || v.Minor() == 7 || (v.Minor() == 8 && v.Patch() == 0)
+}
+
+func traefikServiceTargets(ctx context.Context) (ingressTargets, error) {
+	out, svcErr := resources.RunHostArgsQuietContext(ctx, "kubectl", "get", "service", "rke2-traefik", "-n", "kube-system",
+		"--kubeconfig", resources.KubeConfigFile, "-o",
+		`jsonpath={.spec.type}{" "}{.spec.externalIPs[*]}{"|"}{.spec.clusterIPs[*]}`)
+	if svcErr != nil {
+		return ingressTargets{}, fmt.Errorf("get service kube-system/rke2-traefik: %w", svcErr)
+	}
+
+	// Traefik versions before 3.8.1 publish externalIPs, so wait for them in Ingress status.
+	service, addresses, _ := strings.Cut(out, "|")
+	ips := strings.Fields(addresses)
+	if strings.TrimSpace(service) != "ClusterIP" || len(ips) == 0 || ips[0] == "None" {
+		return ingressTargets{}, errors.New("service kube-system/rke2-traefik has no usable ClusterIP fallback")
+	}
+
+	return ingressTargets{ips: ips, viaTraefik: true}, nil
+}
+
+func (p *ingressProbe) check(ctx context.Context, cluster *driver.Cluster, run ingressRunner) error {
+	if cluster == nil {
+		return errors.New("cannot probe ingress without an initialized cluster")
+	}
+
+	targets, err := p.targets(ctx, cluster.Config.Product)
+	if err != nil {
+		return err
+	}
+
+	// The dual-stack bastion can reach external addresses but has no route to ClusterIPs.
+	var serviceIPs []string
+	checkExternal := p.dualStack && !targets.viaTraefik
+	if checkExternal {
+		out, svcErr := resources.RunHostArgsQuietContext(ctx, "kubectl", "get", "services", "-A",
+			"--kubeconfig", resources.KubeConfigFile, "-o", "jsonpath={.items[*].spec.clusterIPs[*]}")
+		if svcErr != nil {
+			return fmt.Errorf("get ingress controller service IPs: %w", svcErr)
+		}
+
+		serviceIPs = strings.Fields(out)
+	}
+
+	for _, ip := range targets.ips {
+		addr, parseErr := netip.ParseAddr(ip)
+		if parseErr != nil {
+			return fmt.Errorf("parse ingress IP %q: %w", ip, parseErr)
+		}
+
+		fromBastion := checkExternal && !slices.Contains(serviceIPs, ip)
+		source, sourceErr := ingressSource(cluster, fromBastion)
+		if sourceErr != nil {
+			return sourceErr
+		}
+
+		result, runErr := run(ctx, p.curlCommand(addr), source)
+		if runErr != nil {
+			return fmt.Errorf("probe ingress at %s: %w", ip, runErr)
+		}
+
+		if responseErr := p.checkResponse(ip, result); responseErr != nil {
+			return responseErr
+		}
+	}
+
+	via := ""
+	if targets.viaTraefik {
+		via = " via kube-system/rke2-traefik"
+	}
+
+	resources.LogLevel("info", "Ingress %s/%s%s at %s returned HTTP 200 with %q",
+		p.namespace, p.name, via, strings.Join(targets.ips, ", "), p.expected)
+
+	return nil
+}
+
+func ingressSource(cluster *driver.Cluster, fromBastion bool) (string, error) {
+	if fromBastion {
+		bastion, parseErr := netip.ParseAddr(strings.TrimSpace(cluster.Bastion.PublicIPv4Addr))
+		if parseErr != nil {
+			return "", fmt.Errorf("parse external dual-stack ingress bastion (BASTION_IP): %w", parseErr)
+		}
+
+		if !bastion.Is4() || !bastion.IsGlobalUnicast() {
+			return "", errors.New("external dual-stack ingress requires a valid bastion IPv4 address (BASTION_IP)")
+		}
+
+		return bastion.String(), nil
+	}
+
+	nodes := cluster.AgentIPs
+	if !agentDisabled(cluster.Config.ServerFlags) {
+		nodes = clusterNodeIPs(cluster)
+	}
+
+	for _, node := range nodes {
+		addr, err := netip.ParseAddr(strings.TrimSpace(node))
+		if err != nil || !addr.IsGlobalUnicast() {
+			continue
+		}
+
+		return addr.String(), nil
+	}
+
+	return "", errors.New("no cluster node with a usable SSH address for the ingress request")
+}
+
+func (p *ingressProbe) checkResponse(ip, result string) error {
+	// SSH trims the leading newline when curl receives an empty body.
+	sep := strings.LastIndexByte(result, '\n')
+	status := result[sep+1:]
+	if len(status) != 3 || strings.Trim(status, "0123456789") != "" {
+		return fmt.Errorf("ingress at %s returned no HTTP status", ip)
+	}
+
+	if status != "200" {
+		return fmt.Errorf("ingress at %s returned HTTP %s", ip, status)
+	}
+
+	if sep < 0 || !strings.Contains(result[:sep], p.expected) {
+		return fmt.Errorf("ingress at %s returned HTTP 200 without %q", ip, p.expected)
+	}
+
+	return nil
+}
+
+func (p *ingressProbe) curlCommand(addr netip.Addr) string {
+	url := "http://" + netip.AddrPortFrom(addr, 80).String() + "/name.html"
+
+	return `curl -qsS --noproxy '*' --connect-timeout 5 --max-time 10 -w '\n%{http_code}' -H ` +
+		resources.ShellQuote("Host: "+p.host) + " " + resources.ShellQuote(url)
 }
 
 func TestDNSAccess(applyWorkload, deleteWorkload bool) {
