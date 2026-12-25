@@ -1,0 +1,14 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] installing v1.37.2-rc1+k3s1 with server_flags: "kubelet-arg: node-ip=0.0.0.0"
+[2026-12-11T20:14:07.000Z] [38;5;9m• [FAILED] [331.200 seconds][0m
+[2026-12-11T20:14:07.000Z] Test: [It] Checks Node Status
+[2026-12-11T20:14:07.000Z]   [FAILED] k3s.service restarted after start: previous run exited 20 seconds after it began
+[2026-12-11T20:14:07.000Z]   k3s[1402]: "Node IP changed" oldNodeIPs=["192.0.2.30"] newNodeIPs=["192.0.2.30","2001:db8::30"]
+[2026-12-11T20:14:07.000Z]   k3s[1402]: kube-proxy exited: node IP changed, restarting
+[2026-12-11T20:14:07.000Z]   systemd[1]: k3s.service: Main process exited, code=exited, status=1/FAILURE
+[2026-12-11T20:14:07.000Z] ------------------------------
+[2026-12-11T20:14:07.000Z] Summarizing 1 Failure:
+[2026-12-11T20:14:07.000Z]   [FAIL] Test: [It] Checks Node Status
+[2026-12-11T20:14:07.000Z]
+[2026-12-11T20:14:07.000Z] FAIL! -- 6 Passed | 1 Failed
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

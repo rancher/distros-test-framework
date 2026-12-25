@@ -1,0 +1,15 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] installing v1.37.4-rc3+rke2r1
+[2026-12-11T20:14:07.000Z] [38;5;9m• [FAILED] [412.800 seconds][0m
+[2026-12-11T20:14:07.000Z] Test: [It] Verifies bump version
+[2026-12-11T20:14:07.000Z]   [FAILED] canal image is not the expected build
+[2026-12-11T20:14:07.000Z]   Expected
+[2026-12-11T20:14:07.000Z]       <string>: "rancher/hardened-calico:v3.33.1-build20261130 rancher/hardened-flannel:v0.28.11-build20261126"
+[2026-12-11T20:14:07.000Z]   to contain substring
+[2026-12-11T20:14:07.000Z]       <string>: "v3.33.1-build20261209"
+[2026-12-11T20:14:07.000Z] ------------------------------
+[2026-12-11T20:14:07.000Z] Summarizing 1 Failure:
+[2026-12-11T20:14:07.000Z]   [FAIL] Test: [It] Verifies bump version
+[2026-12-11T20:14:07.000Z]
+[2026-12-11T20:14:07.000Z] FAIL! -- 11 Passed | 1 Failed
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

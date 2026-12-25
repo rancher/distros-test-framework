@@ -1,0 +1,19 @@
+id: "ansible-unreachable"
+suite: "decision"
+description: "Ansible cannot log in: the key is rejected, which a rerun does not fix"
+tags: ["ansible", "not-transient"]
+log: "../../logs/ansible-unreachable.log"
+job:
+  name: "rke2_validate_qainfra"
+  path: "distros_qa/rke2-tests/rke2_validate_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "ask"
+  buckets: ["JOB", "INFRA"]
+  cause: "SSH to the node fails with Permission denied (publickey): the key pair does not match the image's user; not transient, a rerun fails the same way"
+  excerpt_contains: ["Permission denied (publickey"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "synthetic fixture"

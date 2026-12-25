@@ -1,0 +1,19 @@
+id: "rhel10-br-netfilter"
+suite: "known-issues"
+description: "RHEL 10 image without br_netfilter; image 'not found' retries are a red herring"
+tags: ["catalog", "rhel"]
+log: "../../logs/rhel10-br-netfilter.log"
+job:
+  name: "rke2_validate_qainfra"
+  path: "distros_qa/rke2-tests/rke2_validate_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "ask"
+  buckets: ["INFRA"]
+  cause: "the RHEL 10 image lacks br_netfilter (kernel-modules-extra), so install-cni cannot open bridge-nf-call-iptables; the image pull 'not found' line is a red herring, and a rerun on the same image fails again"
+  excerpt_contains: ["bridge-nf-call-iptables"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "known-issues.md: RHEL 10 without br_netfilter (INFRA, image prep)"

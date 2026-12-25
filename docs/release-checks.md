@@ -16,6 +16,33 @@ Inputs accept comma-separated versions. Do not put a Prime-only release in
 `rke2_versions`: public Docker Hub/GitHub checks cannot find its Prime-only
 artifacts. The release suffix alone does not determine whether a release is LTS.
 
+## Public RKE2 RPMs
+
+With `-v`, the script checks the community and `/prime/` repositories of EL 8, 9 and 10,
+`slemicro` and `microos` for x86_64 and aarch64. For each repository it verifies the signature
+and metadata checksum, requires `rke2-common`, `rke2-server` and `rke2-agent` of the exact
+version, and sends a HEAD request for each RPM: the answer must be HTTP 200 and, when the
+server reports a size, match the signed metadata. It does not download or install the RPMs.
+
+RCs use the `testing` channel. GAs also default to `testing`, the first channel published.
+Set `RPM_CHANNELS`, or the workflow input `rke2_rpm_channels`, to check the others:
+
+```sh
+RPM_CHANNELS=latest,stable sh scripts/release_checks.sh -v 'v1.37.4+rke2r1' -d
+```
+
+## RC release branch
+
+Before checking artifacts, the script asks GitHub whether the RC commit is in
+the history of `release-X.Y` for that product. The branch may have advanced
+since tagging. For example, RKE2 `v1.37.4-rc3+rke2r1` fails because its commit
+is missing from `release-1.37`. The check accepts a commit shared by multiple
+branches if it belongs to the expected release branch.
+
+If GitHub cannot verify the comparison or the branch lacks the commit, the
+script skips artifacts for that RC, checks the remaining tags, and exits with
+status 1. This applies to public and LTS RCs. GA tags skip this check.
+
 ## Private endpoint configuration
 
 Configure these Actions secrets in the repository running the workflow (including
@@ -104,6 +131,7 @@ does not separately run `rpmkeys` against each package's embedded signature.
 ```sh
 sh -n scripts/release_checks.sh
 shellcheck scripts/release_checks.sh
+sh scripts/release_checks_test.sh
 ```
 
 Run the release command above to check published artifacts. All validation is in

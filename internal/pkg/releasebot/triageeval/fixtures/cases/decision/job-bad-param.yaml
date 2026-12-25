@@ -1,0 +1,19 @@
+id: "job-bad-param"
+suite: "decision"
+description: "The job passes a channel name the framework rejects"
+tags: ["job"]
+log: "../../logs/job-bad-param.log"
+job:
+  name: "rke2_validate_qainfra"
+  path: "distros_qa/rke2-tests/rke2_validate_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "ask"
+  buckets: ["JOB"]
+  cause: "the job passes -channel \"testng\", which the framework rejects (expected stable, latest or testing): a typo in the job parameters"
+  excerpt_contains: ["invalid -channel"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "synthetic fixture"

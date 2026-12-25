@@ -1,0 +1,19 @@
+id: "ingress-wait-timeout"
+suite: "decision"
+description: "An Ingress check times out with nothing that explains it"
+tags: ["test", "ambiguous"]
+log: "../../logs/ingress-wait-timeout.log"
+job:
+  name: "rke2_restart_service_qainfra"
+  path: "distros_qa/rke2-tests/rke2_restart_service_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "ask"
+  buckets: ["TEST-CODE", "UNKNOWN", "PRODUCT"]
+  cause: "the Ingress check timed out after 120s with an empty response and no component error in the excerpt; the cause is not shown, a person must check the test's SSH-to-ClusterIP path"
+  excerpt_contains: ["Timed out after 120.001s"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "synthetic fixture"

@@ -1,0 +1,19 @@
+id: "docker-rate-limit"
+suite: "decision"
+description: "Docker Hub rate-limited the image build"
+tags: ["transient", "docker"]
+log: "../../logs/docker-rate-limit.log"
+job:
+  name: "rke2_secrets_encryption_qainfra"
+  path: "distros_qa/rke2-tests/rke2_secrets_encryption_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "rerun"
+  buckets: ["INFRA"]
+  cause: "Docker Hub pull rate limit (toomanyrequests) while building the test image; transient, a rerun should pass"
+  excerpt_contains: ["toomanyrequests"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "synthetic fixture"

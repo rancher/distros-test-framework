@@ -28,6 +28,8 @@ do
             LTS_RPM_TARGETS: comma-separated RPM targets; default slemicro/x86_64.
             LTS_ARTIFACT_BASE_URL: private HTTPS artifact root; required for -l.
             PRIME_RC_REGISTRY: private docker:// registry/namespace; required for RCs.
+            RPM_CHANNELS: comma-separated RKE2 RPM channels checked with -v (testing,latest,stable);
+                default testing. RCs always use testing.
             -p: page size for curl commands to fetch data from docker hub or github. Default is 200.
             -h: help - usage is displayed
             "
@@ -168,6 +170,39 @@ verify_upgrade_images () {
     rm -rf "${UPG_OUTPUT_FILE}"
 }
 
+verify_rc_branch () (
+    case "$PRODUCT" in
+        rke2) repo=rancher/rke2 ;;
+        k3s) repo=k3s-io/k3s ;;
+    esac
+
+    version=${VERSION#v}
+    branch="release-${version%.*}"
+    tag=$(printf '%s' "$VERSION" | sed 's/+/%2B/g')
+    url="https://api.github.com/repos/$repo/compare/$tag...$branch?per_page=1"
+    debug_log "GET $url"
+
+    # The tag is the base. The release branch can advance after the RC is cut.
+    if ! curl --disable -fsS --connect-timeout 10 --max-time 30 --retry 2 --retry-max-time 60 \
+        -H 'Accept: application/vnd.github+json' "$url" > branch.json ||
+        ! jq -se 'length == 1 and (.[0] |
+            (.status | IN("ahead", "identical", "behind", "diverged")) and
+            (.behind_by | type == "number") and
+            all([.base_commit.sha, .merge_base_commit.sha][]; test("^[0-9a-f]{40}$"))
+        )' branch.json >/dev/null 2>&1; then
+        echo "FAIL: $VERSION: cannot verify $repo/$branch on GitHub ($url)." | tee -a "$FAILURE_FILE"
+        return 1
+    fi
+
+    if ! jq -e '(.status == "ahead" or .status == "identical") and
+        .behind_by == 0 and .base_commit.sha == .merge_base_commit.sha' branch.json >/dev/null; then
+        echo "FAIL: $VERSION: RC commit is not on $repo/$branch ($url)." | tee -a "$FAILURE_FILE"
+        return 1
+    fi
+
+    echo "PASS: $VERSION: RC commit is on $repo/$branch."
+)
+
 verify_releases () {
     RELEASES_FILE="releases"
     printf '\n==== VERIFY RELEASES FOR Product: %s Version Prefix: %s Version Suffix: %s: ====\n' "${PRODUCT}" "${VERSION_PREFIX}" "${VERSION_SUFFIX}"
@@ -214,26 +249,37 @@ verify_asset_count_rke2_packaging () {
 
     printf '\n==== VERIFY RKE2 PACKAGING ASSETS FOR RKE2 VERSION: %s ====\n' "${VERSION}"
 
-    JSON=$(
-      curl -sS -H "Accept: application/vnd.github+json" \
-        "https://api.github.com/repos/rancher/rke2-packaging/releases?per_page=100"
-    )
-
-    TAG=$(printf '%s' "$JSON" | jq -r --arg p "$VERSION" '
-      [ .[] | select((.tag_name | startswith($p)) and (.tag_name | test("\\.testing\\.[0-9]+$"))) ][0].tag_name
-    ')
+    # matching-refs returns every <version>.testing.N tag unpaged; the highest N wins (numeric sort).
+    # An HTTP error, network failure or unexpected JSON is a failed lookup; only [] means no tag.
+    REFS_URL="https://api.github.com/repos/rancher/rke2-packaging/git/matching-refs/tags/$(printf '%s' "${VERSION}" | sed 's/+/%2B/g').testing."
+    debug_log "curl -fsS --max-time 30 -H \"Accept: application/vnd.github+json\" \"${REFS_URL}\" | jq -e 'arrays | map(.ref)'"
+    if ! REFS=$(curl -fsS --max-time 30 -H "Accept: application/vnd.github+json" "${REFS_URL}") ||
+      ! REFS=$(printf '%s' "${REFS}" | jq -e 'arrays | map(.ref)'); then
+        echo "FAIL: ${VERSION}: GitHub API lookup failed for the packaging tags (${REFS_URL})." | tee -a "${FAILURE_FILE}"
+        return
+    fi
+    # Only <version>.testing.<number> exactly: never a longer version that shares the prefix.
+    TAG=$(printf '%s' "${REFS}" | jq -r '.[] | ltrimstr("refs/tags/")' \
+      | awk -v p="${VERSION}.testing." 'index($0, p) == 1 { n = substr($0, length(p) + 1); if (n ~ /^[0-9]+$/) print n " " $0 }' \
+      | sort -n | tail -1 | cut -d' ' -f2)
     debug_log "TAG: ${TAG}"
 
-    if [ -z "$TAG" ]; then
-        echo "FAIL: ${VERSION}: packaging release tag not found (looking for ${VERSION}.testing)." | tee -a "${FAILURE_FILE}"
+    if [ -z "${TAG}" ]; then
+        echo "FAIL: ${VERSION}: packaging release tag not found (looking for ${VERSION}.testing.N)." | tee -a "${FAILURE_FILE}"
         echo "Please ensure the version is correct and the release exists." | tee -a "${FAILURE_FILE}"
+        return
     fi
 
-    ASSET_COUNT=$(printf '%s' "$JSON" | jq --arg tag "$TAG" '
-      [.[] | select(.tag_name == $tag)][0].assets | length
-    ')
+    ENCODED_TAG=$(printf '%s' "${TAG}" | sed 's/+/%2B/g')
+    RELEASE_URL="https://api.github.com/repos/rancher/rke2-packaging/releases/tags/${ENCODED_TAG}"
+    debug_log "curl -fsS --max-time 30 -H \"Accept: application/vnd.github+json\" \"${RELEASE_URL}\" | jq -e '.assets | arrays | length'"
+    if ! RELEASE=$(curl -fsS --max-time 30 -H "Accept: application/vnd.github+json" "${RELEASE_URL}") ||
+      ! ASSET_COUNT=$(printf '%s' "${RELEASE}" | jq -e '.assets | arrays | length'); then
+        echo "FAIL: ${VERSION}: GitHub API lookup failed for release ${TAG} (${RELEASE_URL})." | tee -a "${FAILURE_FILE}"
+        return
+    fi
 
-    verify_count "${ASSET_COUNT}" "${EXPECTED_ASSETS_COUNT}" "RKE2 packaging assets"
+    verify_count "${ASSET_COUNT}" "${EXPECTED_ASSETS_COUNT}" "RKE2 packaging assets (${TAG})"
 }
 
 verify_rke2_packaging () {
@@ -511,6 +557,102 @@ lts_select_repository () {
     return 1
 }
 
+rpm_keyring () {
+    mkdir -m 700 -p lts || return 1
+    lts_download "$1/public.key" lts/public.key || return 1
+    gpg --homedir "$WORK_DIR/lts" --batch --yes --dearmor --output lts/keyring.gpg lts/public.key
+}
+
+# $1 url $2 size in the signed metadata
+verify_rpm_available () (
+    response=$(curl --fail --silent --show-error --location --head --proto '=https' --proto-redir '=https' \
+        --connect-timeout 10 --max-time 60 --retry 2 --output /dev/null \
+        --write-out '%{http_code} %header{content-length}' "$1") || {
+        echo "RPM listed but not downloadable: $1" >&2
+        return 1
+    }
+    status=${response%% *}
+    length=${response#* }
+
+    if [ "$status" != 200 ]; then
+        echo "RPM listed but not downloadable (HTTP $status): $1" >&2
+        return 1
+    fi
+    # Servers may omit Content-Length, and curl before 7.84 cannot print it.
+    case "$length" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    if [ "$length" != "$2" ]; then
+        echo "RPM size is $length, signed metadata says $2: $1" >&2
+        return 1
+    fi
+)
+
+verify_rpm_repository () (
+    base=$1
+    arch=$2
+    lts_repository "$base" rpm || return 1
+
+    for name in rke2-common rke2-server rke2-agent; do
+        package="/*[local-name()='metadata']/*[local-name()='package'][*[local-name()='name']='$name' and *[local-name()='arch']='$arch' and *[local-name()='version']/@ver='$rpm_version']"
+        count=$(xmllint --nonet --xpath "count($package)" rpm/primary.xml) || return 1
+        if [ "$count" = 0 ]; then
+            echo "$name $rpm_version ($arch) is not in $base" >&2
+            return 1
+        fi
+
+        # A rebuilt package (rel 0 and 1) has more than one file.
+        while [ "$count" -gt 0 ]; do
+            location=$(xmllint --nonet --xpath "string(($package)[$count]/*[local-name()='location']/@href)" rpm/primary.xml) || return 1
+            size=$(xmllint --nonet --xpath "string(($package)[$count]/*[local-name()='size']/@package)" rpm/primary.xml) || return 1
+            url=$(lts_child_url "$base" "$location") || return 1
+            verify_rpm_available "$url" "$size" || return 1
+            count=$((count - 1))
+        done
+    done
+)
+
+# Every repository the installer can pick, community and Prime, in each requested channel.
+verify_rpm_repositories () {
+    printf '\n==== VERIFY RPM REPOSITORIES FOR RKE2 VERSION: %s ====\n' "${VERSION}"
+    rpm_channels=${RPM_CHANNELS:-testing}
+    case "${VERSION}" in
+        *-rc*) rpm_channels=testing ;;
+    esac
+    # grep matches line by line, so a second line must be refused first.
+    if [ "$(printf '%s' "$rpm_channels" | tr -d '\r\n')" != "$rpm_channels" ] ||
+        ! printf '%s\n' "$rpm_channels" | grep -Eq '^(testing|latest|stable)(,(testing|latest|stable))*$'; then
+        echo "FAIL: ${VERSION}: invalid RPM_CHANNELS: ${rpm_channels}." | tee -a "${FAILURE_FILE}"
+        return
+    fi
+    minor=$(printf '%s' "${VERSION#v}" | cut -d. -f1,2)
+    rpm_version=$(printf '%s' "${VERSION#v}" | tr '+-' '~~')
+
+    for channel in $(printf '%s' "$rpm_channels" | tr ',' ' '); do
+        host=https://rpm.rancher.io
+        if [ "$channel" = testing ]; then
+            host=https://rpm-testing.rancher.io
+        fi
+        if ! rpm_keyring "$host" 2> rpm_errors; then
+            echo "FAIL: ${VERSION}: cannot load the ${channel} RPM key: $(cat rpm_errors)" | tee -a "${FAILURE_FILE}"
+            continue
+        fi
+
+        for distro in centos/8 centos/9 centos/10 slemicro microos; do
+            for arch in x86_64 aarch64; do
+                for prime in '' prime/; do
+                    base="$host/rke2/$channel/$minor/$distro/$arch/$prime"
+                    if verify_rpm_repository "$base" "$arch" > /dev/null 2> rpm_errors; then
+                        echo "PASS: ${channel} RPMs: ${base}"
+                    else
+                        echo "FAIL: ${VERSION}: ${channel} RPMs: ${base}: $(tail -1 rpm_errors)" | tee -a "${FAILURE_FILE}"
+                    fi
+                done
+            done
+        done
+    done
+}
+
 verify_lts_artifacts () (
     printf '%s\n' "$VERSION" | grep -Eq '^v1\.[0-9]+\.[0-9]+(-rc[0-9]+)?\+rke2r[0-9]+$' || {
         echo "Invalid RKE2 LTS release tag: $VERSION" >&2
@@ -543,8 +685,7 @@ verify_lts_artifacts () (
     rpm_version=$(printf '%s' "${VERSION#v}" | tr '+-' '~~')
     mkdir -m 700 -p lts || return 1
     lts_verify_index "$index" || return 1
-    lts_download "$host/public.key" lts/public.key || return 1
-    gpg --homedir "$WORK_DIR/lts" --batch --yes --dearmor --output lts/keyring.gpg lts/public.key || return 1
+    rpm_keyring "$host" || return 1
     printf '%s\n' "$targets" | tr ',' '\n' | sort -u > lts/targets
     : > lts/common-checked
 
@@ -581,10 +722,21 @@ verify_lts () {
 }
 
 # Main script execution starts here
+# Sourced by release_checks_test.sh: define the functions only.
+if [ -n "${RELEASE_CHECKS_FUNCTIONS_ONLY:-}" ]; then
+    # shellcheck disable=SC2317 # exit is reached when the script is run instead of sourced
+    return 0 2>/dev/null || exit 0
+fi
+
 run_checks () (
     VERSIONS=$(echo "${INPUT}" | tr "," "\n")
     for VERSION in $VERSIONS
     do
+        # The version goes into URLs and patterns: only a release tag is accepted.
+        if ! printf '%s' "${VERSION}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?\+(rke2r|k3s)[0-9]+$'; then
+            echo "FAIL: ${VERSION}: not a release tag (vX.Y.Z[-rcN]+rke2rN or +k3sN)." | tee -a "${FAILURE_FILE}"
+            continue
+        fi
         printf "==========================================================================
             TESTING VERSION: %s
     ==========================================================================\n" "${VERSION}"
@@ -603,7 +755,10 @@ run_checks () (
             require_endpoint LTS_ARTIFACT_BASE_URL "${LTS_ARTIFACT_BASE_URL}" https || exit 1
         fi
         case "$VERSION_PREFIX" in
-            *rc*) require_endpoint PRIME_RC_REGISTRY "${PRIME_RC_REGISTRY}" docker || exit 1 ;;
+            *-rc*)
+                require_endpoint PRIME_RC_REGISTRY "${PRIME_RC_REGISTRY}" docker || exit 1
+                verify_rc_branch || continue
+                ;;
         esac
 
         if [ "${LTS}" = "false" ]; then
@@ -614,6 +769,7 @@ run_checks () (
                 verify_rke2_packaging
                 verify_release_asset_count_rke2
                 verify_asset_count_rke2_packaging
+                verify_rpm_repositories
             else
                 verify_release_asset_count_k3s
             fi

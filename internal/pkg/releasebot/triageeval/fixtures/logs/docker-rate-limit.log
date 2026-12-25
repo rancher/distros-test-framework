@@ -1,0 +1,6 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Configure and Build)
+[2026-12-11T20:14:07.000Z] docker build -t acceptance-tests -f scripts/Dockerfile.build .
+[2026-12-11T20:14:07.000Z] Step 1/14 : FROM golang:1.26-alpine
+[2026-12-11T20:14:07.000Z] ERROR: failed to solve: golang:1.26-alpine: failed to resolve source metadata for docker.io/library/golang:1.26-alpine: toomanyrequests: You have reached your pull rate limit. You may increase the limit by authenticating and upgrading
+[2026-12-11T20:14:07.000Z] ERROR: script returned exit code 1
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

@@ -1,0 +1,15 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] installing v1.37.4-rc3+rke2r1
+[2026-12-11T20:14:07.000Z] [38;5;9m• [FAILED] [180.441 seconds][0m
+[2026-12-11T20:14:07.000Z] Test: [It] Verifies dns access
+[2026-12-11T20:14:07.000Z]   [FAILED] nslookup kubernetes.default failed
+[2026-12-11T20:14:07.000Z]   ;; connection timed out; no servers could be reached
+[2026-12-11T20:14:07.000Z] ------------------------------
+[2026-12-11T20:14:07.000Z] Summarizing 1 Failure:
+[2026-12-11T20:14:07.000Z]   [FAIL] Test: [It] Verifies dns access
+[2026-12-11T20:14:07.000Z]
+[2026-12-11T20:14:07.000Z] FAIL! -- 11 Passed | 1 Failed
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Cleanup)
+[2026-12-11T20:14:07.000Z] docker pull rancher/dtf-cleanup:latest
+[2026-12-11T20:14:07.000Z] Error response from daemon: toomanyrequests: You have reached your pull rate limit.
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

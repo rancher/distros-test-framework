@@ -1,0 +1,14 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] installing v1.37.4-rc3+rke2r1
+[2026-12-11T20:14:07.000Z] [38;5;9m• [FAILED] [305.900 seconds][0m
+[2026-12-11T20:14:07.000Z] Test: [It] Checks Calico status
+[2026-12-11T20:14:07.000Z]   [FAILED] tigerastatus calico is Degraded after 5m0s
+[2026-12-11T20:14:07.000Z]   calico   False   False   True   5m2s   error reading network MTU: open /var/lib/calico/mtu: permission denied
+[2026-12-11T20:14:07.000Z]   getenforce: Enforcing
+[2026-12-11T20:14:07.000Z]   semodule -l | grep -w calico: (no module)
+[2026-12-11T20:14:07.000Z] ------------------------------
+[2026-12-11T20:14:07.000Z] Summarizing 1 Failure:
+[2026-12-11T20:14:07.000Z]   [FAIL] Test: [It] Checks Calico status
+[2026-12-11T20:14:07.000Z]
+[2026-12-11T20:14:07.000Z] FAIL! -- 11 Passed | 1 Failed
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

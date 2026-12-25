@@ -1,0 +1,19 @@
+id: "k3s-dualstack-node-ip"
+suite: "known-issues"
+description: "K3s dual-stack server restarts because the job sets node-ip=0.0.0.0"
+tags: ["catalog", "k3s"]
+log: "../../logs/k3s-dualstack-node-ip.log"
+job:
+  name: "k3s_dual_stack_qainfra"
+  path: "distros_qa/k3s-tests/k3s_dual_stack_qainfra"
+  product: "k3s"
+  version: "v1.37.2-rc1+k3s1"
+expect:
+  action: "ask"
+  buckets: ["JOB"]
+  cause: "the job passes the obsolete kubelet-arg node-ip=0.0.0.0; with dual-stack the node IP changes after start and the embedded kube-proxy exits, so k3s restarts"
+  excerpt_contains: ["node-ip=0.0.0.0"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "known-issues.md: K3s dual-stack server exits ~20 s after start (JOB)"

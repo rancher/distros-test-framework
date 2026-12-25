@@ -2,8 +2,10 @@ package qase
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	qaseclient "github.com/qase-tms/qase-go/qase-api-client"
@@ -54,6 +56,10 @@ func TestSearchRunsErrors(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"status":false}`))
 		},
+		"missing entities": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":true,"result":{}}`))
+		},
 	} {
 		if _, err := testClient(t, h).SearchRuns(context.Background(), "x"); err == nil {
 			t.Fatalf("%s: expected error", name)
@@ -67,5 +73,27 @@ func TestSearchRunsHonoursContext(t *testing.T) {
 	cancel()
 	if _, err := c.SearchRuns(ctx, "x"); err == nil {
 		t.Fatal("expected error for canceled context")
+	}
+}
+
+func TestSearchRunsReadsNextPage(t *testing.T) {
+	client := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var rows []string
+		switch r.URL.Query().Get("offset") {
+		case "0":
+			for i := 1; i <= 100; i++ {
+				rows = append(rows, fmt.Sprintf(`{"id":%d}`, i))
+			}
+		case "100":
+			rows = []string{`{"id":101}`}
+		default:
+			t.Errorf("unexpected offset %s", r.URL.Query().Get("offset"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"status":true,"result":{"entities":[%s]}}`, strings.Join(rows, ","))
+	})
+	runs, err := client.SearchRuns(context.Background(), "patch")
+	if err != nil || len(runs) != 101 || runs[100].GetId() != 101 {
+		t.Fatalf("runs=%d err=%v", len(runs), err)
 	}
 }

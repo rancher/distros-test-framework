@@ -1,0 +1,8 @@
+[2026-12-11T20:14:07.000Z] [Pipeline] { (Run TestCombination)
+[2026-12-11T20:14:07.000Z] time="2026-12-11T20:20:01Z" level=info msg="running ansible playbook rke2-playbook.yml"
+[2026-12-11T20:14:07.000Z] TASK [Gathering Facts] *********************************************************
+[2026-12-11T20:14:07.000Z] fatal: [master-0]: UNREACHABLE! => {"changed": false, "msg": "Failed to connect to the host via ssh: ec2-user@192.0.2.21: Permission denied (publickey,gssapi-keyex,gssapi-with-mic).", "unreachable": true}
+[2026-12-11T20:14:07.000Z] PLAY RECAP *********************************************************************
+[2026-12-11T20:14:07.000Z] master-0 : ok=0 changed=0 unreachable=1 failed=0 skipped=0
+[2026-12-11T20:14:07.000Z] time="2026-12-11T20:20:09Z" level=error msg="error provisioning infrastructure: ansible-playbook: exit status 4"
+[2026-12-11T20:14:07.000Z] Finished: FAILURE

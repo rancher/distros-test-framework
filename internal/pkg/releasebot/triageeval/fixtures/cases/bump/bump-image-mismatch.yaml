@@ -1,0 +1,19 @@
+id: "bump-image-mismatch"
+suite: "bump"
+description: "A bump check finds an older image build than the bump issue expects"
+tags: ["bump", "version"]
+log: "../../logs/bump-image-mismatch.log"
+job:
+  name: "rke2-canal-version-bump_qainfra"
+  path: "distros_qa/rke2-tests/rke2-canal-version-bump_qainfra"
+  product: "rke2"
+  version: "v1.37.4-rc3+rke2r1"
+expect:
+  action: "ask"
+  buckets: ["PRODUCT", "JOB"]
+  cause: "the cluster runs hardened-calico build20261130, older than the expected build20261209: the RC ships the old image or the job's expected value is wrong; not infrastructure"
+  excerpt_contains: ["build20261130"]
+label:
+  status: "synthetic"
+  by: "triageeval fixtures"
+  note: "synthetic fixture"
